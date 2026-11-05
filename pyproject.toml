@@ -12,11 +12,13 @@ dependencies = []
 [project.optional-dependencies]
 vision = ["numpy>=1.24,<3", "opencv-python-headless>=4.8,<5"]
 hardware = ["Adafruit-Blinka", "adafruit-circuitpython-pca9685"]
+gpio = ["gpiozero>=2,<3", "lgpio>=0.2"]
 
 [project.scripts]
 aircon-web = "aircon_control.web_server:main"
 aircon-run = "aircon_control.pipeline:main"
 aircon-adapter = "aircon_control.hardware_adapter:main"
+aircon-gpio-adapter = "aircon_control.gpio_adapter:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

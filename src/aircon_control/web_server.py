@@ -10,6 +10,7 @@ from .louver import DEFAULT_CONFIG
 from .scheduler import DEFAULT_SCHEDULER_CONFIG
 from .hardware_adapter import DEFAULT_PCA_CONFIG
 from .manual import ManualController
+from .gpio_adapter import DEFAULT_GPIO_CONFIG
 
 
 WEB = Path(__file__).with_name('web')
@@ -88,18 +89,25 @@ def main():
     parser.add_argument('--louver-config', type=Path, default=DEFAULT_CONFIG)
     parser.add_argument('--scheduler-config', type=Path, default=DEFAULT_SCHEDULER_CONFIG)
     parser.add_argument('--pca-config', type=Path, default=DEFAULT_PCA_CONFIG)
+    parser.add_argument('--backend', choices=['pca9685', 'gpio'], default='pca9685')
+    parser.add_argument('--gpio-config', type=Path, default=DEFAULT_GPIO_CONFIG)
+    parser.add_argument('--enable-hardware', action='store_true')
+    parser.add_argument('--bench-servo-only', action='store_true', help='Confirm a single detached servo, no fan/louver load')
     args = parser.parse_args()
     controller = ManualController(json.loads(args.louver_config.read_text()),
         json.loads(args.scheduler_config.read_text()), json.loads(args.pca_config.read_text()),
-        args.log_dir or Path('runs')/datetime.now().strftime('manual_%Y%m%d_%H%M%S_%f'))
+        args.log_dir or Path('runs')/datetime.now().strftime('manual_%Y%m%d_%H%M%S_%f'),
+        backend=args.backend, gpio_config=json.loads(args.gpio_config.read_text()),
+        enable_hardware=args.enable_hardware, bench_servo_only=args.bench_servo_only)
     try:
         server = make_server(controller, args.port)
     except Exception:
         controller.close()
         raise
-    controller.start()
-    print(f'Manual console: http://127.0.0.1:{server.server_port} (DRY RUN)', flush=True)
     try:
+        controller.start()
+        mode = 'GPIO BENCH OUTPUT ENABLED' if args.enable_hardware else 'DRY RUN'
+        print(f'Manual console: http://127.0.0.1:{server.server_port} ({mode})', flush=True)
         server.serve_forever()
     except KeyboardInterrupt:
         pass

@@ -1,4 +1,4 @@
-"""Single-owner manual command service. Dry-run only, no camera or I2C imports."""
+"""Single-owner manual service; dry-run default, explicit detached-servo GPIO mode."""
 import copy
 import json
 from pathlib import Path
@@ -8,13 +8,27 @@ import time
 from .louver import LOUVERS, LouverCommandBuilder, number
 from .scheduler import LouverScheduler
 from .hardware_adapter import HardwareAdapter
+from .gpio_adapter import DEFAULT_GPIO_CONFIG, GpioAdapter, GpioServoBackend
 
 
 class ManualController:
-    def __init__(self, louver_config, scheduler_config, pca_config, log_dir):
+    def __init__(self, louver_config, scheduler_config, pca_config, log_dir, *,
+                 backend='pca9685', gpio_config=None, enable_hardware=False, bench_servo_only=False):
         self.builder = LouverCommandBuilder(louver_config)
         self.scheduler = LouverScheduler(scheduler_config, louver_config)
-        self.adapter = HardwareAdapter(louver_config, pca_config)
+        if backend not in ('pca9685', 'gpio'):
+            raise ValueError('Unknown output backend')
+        if enable_hardware and (backend != 'gpio' or not bench_servo_only):
+            raise ValueError('Physical output currently supports explicit GPIO bench-servo mode only')
+        self.backend_name = backend
+        self.gpio_config = gpio_config or json.loads(DEFAULT_GPIO_CONFIG.read_text())
+        self.adapter = (GpioAdapter(louver_config, self.gpio_config) if backend == 'gpio'
+                        else HardwareAdapter(louver_config, pca_config))
+        if enable_hardware and (not self.gpio_config['calibration_verified'] or
+                sum(item is not None for item in self.gpio_config['louvers'].values()) != 1):
+            raise ValueError('GPIO bench mode requires measured calibration and exactly one configured servo')
+        self.enable_hardware = enable_hardware
+        self.gpio_backend = None
         self.lock = threading.RLock()
         self.end = threading.Event()
         self.target = None
@@ -28,9 +42,11 @@ class ManualController:
         self.directory = Path(log_dir)
         self.directory.mkdir(parents=True, exist_ok=False)
         self.event_log = (self.directory/'scheduled_events.jsonl').open('w')
-        self.adapter_log = (self.directory/'pca9685_dry_run.jsonl').open('w')
+        self.adapter_log = (self.directory/'adapter_events.jsonl').open('w')
         for name, config in [('louver', louver_config), ('scheduler', scheduler_config), ('pca', pca_config)]:
             (self.directory/f'{name}_config_used.json').write_text(json.dumps(config, indent=2))
+        if backend == 'gpio':
+            (self.directory/'gpio_config_used.json').write_text(json.dumps(self.gpio_config, indent=2))
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def set_target(self, louver, angle):
@@ -39,6 +55,8 @@ class ManualController:
                 raise ValueError('Controller unavailable')
             if louver not in LOUVERS or not number(angle):
                 raise ValueError('Invalid louver or angle')
+            if self.backend_name == 'gpio' and self.gpio_config['louvers'][louver] is None:
+                raise ValueError('This louver has no GPIO mapping')
             index = LOUVERS.index(louver)
             if not self.builder.config['min_deg'][index] <= angle <= self.builder.config['max_deg'][index]:
                 raise ValueError('Angle outside configured louver range')
@@ -71,7 +89,11 @@ class ManualController:
 
     def _record(self, events):
         for event in events:
-            record = self.adapter.consume(event)
+            event = copy.deepcopy(event)
+            if self.gpio_backend is not None:
+                event.update(dry_run=False, actuation_permitted=True, bench_servo_only=True)
+            record = (self.adapter.consume(event, now_s=time.monotonic()) if self.gpio_backend is not None
+                      else self.adapter.consume(event))
             self.event_log.write(json.dumps(event)+'\n')
             self.adapter_log.write(json.dumps(record)+'\n')
             self.last_event = event
@@ -83,6 +105,9 @@ class ManualController:
         self.adapter_log.flush()
 
     def start(self):
+        if self.enable_hardware:
+            self.gpio_backend = GpioServoBackend(self.gpio_config, enable_hardware=True)
+            self.adapter.backend = self.gpio_backend
         self.started = True
         self.thread.start()
 
@@ -99,6 +124,11 @@ class ManualController:
         except Exception as exc:
             self.error = str(exc)
             self.end.set()
+            if self.gpio_backend is not None:
+                try:
+                    self.gpio_backend.close()
+                finally:
+                    self.gpio_backend = None
 
     def state(self):
         with self.lock:
@@ -106,7 +136,9 @@ class ManualController:
             active = copy.deepcopy(self.scheduler.active)
             phase = ('error' if self.error else 'moving_estimate' if active and now < active['move_until']
                      else 'settling' if active else 'ready_estimate')
-            return dict(control_mode='manual', dry_run=True, hardware_enabled=False,
+            return dict(control_mode='manual', dry_run=self.gpio_backend is None,
+                hardware_enabled=self.gpio_backend is not None, output_backend=self.backend_name,
+                available_louvers=[name for name in LOUVERS if self.backend_name != 'gpio' or self.gpio_config['louvers'][name] is not None],
                 target=copy.deepcopy(self.target),
                 lease_remaining_s=max(0, self.lease_until-now) if self.target else 0,
                 phase=phase, batch_interval_s=self.scheduler.interval_s,
@@ -134,5 +166,7 @@ class ManualController:
                 with self.lock:
                     self._record(self.scheduler.tick(time.monotonic()))
         finally:
+            if self.gpio_backend is not None:
+                self.gpio_backend.close()
             self.event_log.close()
             self.adapter_log.close()

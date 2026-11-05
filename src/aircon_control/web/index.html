@@ -4,8 +4,8 @@
 <body>
 <header><a class="brand" href="/">◈ <span>LOUVER LAB</span></a><span class="tag">MANUAL CONSOLE</span><span id="connection" role="status">Connecting…</span></header>
 <main>
-  <div class="intro"><div><p class="eyebrow">SMART AIRCON / CONTROL DESK</p><h1>A direction.<br>A measured move.</h1><p class="sub">Choose a louver, set its opening, and inspect the scheduled output.</p></div><div class="mode"><span class="dot"></span> DRY RUN <small>Motor output disabled</small></div></div>
-  <div class="notice"><strong>Calibration pending</strong><span>Angles are louver openings, not servo shaft angles. This console never writes to I²C.</span></div>
+  <div class="intro"><div><p class="eyebrow">SMART AIRCON / CONTROL DESK</p><h1>A direction.<br>A measured move.</h1><p class="sub">Choose a louver, set its opening, and inspect the scheduled output.</p></div><div class="mode"><span class="dot"></span><span id="mode-label">DRY RUN</span><small id="output-label">Motor output disabled</small></div></div>
+  <div class="notice"><strong id="calibration-label">Calibration pending</strong><span id="output-notice">Angles are louver openings, not servo shaft angles. Output is disabled by default.</span></div>
   <div class="workspace">
     <section class="card control"><div class="section-title"><span class="eyebrow">01 / TARGET</span><span class="muted">One louver at a time</span></div><h2>Select an outlet</h2><div class="louvers" role="group" aria-label="Louver selection"></div>
       <div class="angle-heading"><label for="angle">Opening angle</label><div><input id="angle" type="number" min="0" max="75" step="1" value="60" inputmode="decimal"><span>°</span></div></div>
@@ -17,7 +17,7 @@
       <div class="headline-state"><span class="muted">Active batch</span><strong id="active">—</strong><p id="countdown">Waiting for controller</p></div>
       <div class="metrics"><div><span>Batch interval</span><strong id="interval">—</strong></div><div><span>Target lease</span><strong id="lease">—</strong></div><div><span>Target requested</span><strong id="requested">—</strong></div></div>
       <div class="section-title pose-title"><span>Last settled estimate</span><small>No angle feedback</small></div><div id="pose" class="pose"></div>
-      <div class="adapter"><span class="eyebrow">PCA9685 ADAPTER</span><p id="adapter-state">Waiting for a batch…</p><code id="pulse">Channel / pulse unresolved</code></div>
+      <div class="adapter"><span class="eyebrow" id="adapter-title">OUTPUT ADAPTER</span><p id="adapter-state">Waiting for a batch…</p><code id="pulse">Pin / pulse unresolved</code></div>
     </section>
   </div>
   <section class="card output"><div class="section-title"><div><span class="eyebrow">03 / TRACE</span><h2>Latest execution candidate</h2></div><span class="muted">Scheduler → adapter</span></div><pre id="json">No batch yet.</pre></section>

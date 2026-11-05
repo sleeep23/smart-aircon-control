@@ -8,3 +8,10 @@
 - 프런트엔드 JavaScript 구문 검사 통과.
 - Pi 실시간·원격 SSH 터널·실물 PCA9685·모터 동작·GitHub CI는 미검증.
 - 원본 cap_tracker 실험 코드는 보존하고 협업용 src 패키지를 독립 생성.
+
+## GPIO 백엔드 추가 검증 — 2026-11-06
+
+- 전체 테스트 46개 통과. GPIO는 Mock Servo/LGPIOFactory로만 시험했으며 물리 GPIO를 열지 않았다.
+- GPIO18 매핑·펄스 보간·미연결 루버 제외·중복 이벤트 거부·미보정 실기 활성화 차단·시작 시 initial_value=None을 확인했다.
+- GPIO dry-run 웹에서 L1만 활성화, `BCM18 / calibration needed`, 목표 해제 후 idle 추정 복귀를 브라우저로 확인했다.
+- 기본값은 dry-run이며 보정점은 null을 유지했다. 실제 배선·PWM 파형·모터 회전·부하 성능은 미검증이다.

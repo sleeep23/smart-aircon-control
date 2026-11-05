@@ -24,7 +24,7 @@ function feedback(message){$('#feedback').textContent=message;}
 $('#apply').addEventListener('click',async()=>{
   const angle=Number($('#angle').value),[min,max]=state.limits[selected];
   if($('#angle').value.trim()===''||!Number.isFinite(angle)||angle<min||angle>max){feedback(`Enter an angle between ${min}° and ${max}°.`);return;}
-  try{await post('/api/manual/target',{louver:selected,opening_deg:angle});active=true;feedback(`Target accepted: ${selected} → ${angle}°. Dry-run plan only.`);}
+  try{await post('/api/manual/target',{louver:selected,opening_deg:angle});active=true;feedback(`Target accepted: ${selected} → ${angle}°. ${state.dry_run?'Dry-run plan only.':'GPIO bench output enabled.'}`);}
   catch(e){active=false;feedback(e.message);}
 });
 async function stop(){active=false;try{await post('/api/manual/stop');feedback('Target released. Idle return is scheduled.');}catch(e){feedback(e.message);}}
@@ -34,6 +34,13 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden&&active)sto
 window.addEventListener('pagehide',()=>{if(active&&token)fetch('/api/manual/stop',{method:'POST',headers:{'Content-Type':'application/json','X-Control-Token':token},body:'{}',keepalive:true}).catch(()=>{});});
 function display(s){
   state=s; connected=!s.error;
+  $('#mode-label').textContent=s.dry_run?'DRY RUN':'GPIO BENCH LIVE';
+  $('#output-label').textContent=s.dry_run?'Motor output disabled':'Physical output enabled';
+  $('#calibration-label').textContent=s.dry_run?'Dry-run / verify calibration':'Bench servo output active';
+  $('#output-notice').textContent=s.dry_run?'Angles are louver openings, not servo shaft angles. No GPIO or I²C writes.':'GPIO pulses are enabled for one calibrated detached servo. No physical position feedback.';
+  $('#adapter-title').textContent=s.output_backend==='gpio'?'GPIO / LGPIO ADAPTER':'PCA9685 ADAPTER';
+  for(const button of controls.children)button.disabled=!s.available_louvers.includes(button.dataset.louver);
+  if(!s.available_louvers.includes(selected)){selected=s.available_louvers[0];for(const button of controls.children)button.setAttribute('aria-pressed',String(button.dataset.louver===selected));}
   $('#connection').textContent=s.error?'Controller error':'● Local controller online';
   $('#apply').disabled=!connected;$('#stop').disabled=!connected;
   $('#phase').textContent=s.phase.replaceAll('_',' ').toUpperCase();
@@ -44,7 +51,7 @@ function display(s){
   $('#requested').textContent=s.target?`${s.target.louver} / ${s.target.opening_deg}°`:'Idle';
   $('#pose').replaceChildren(...s.settled_estimate_deg.map((v,i)=>{const d=document.createElement('div');const label=document.createElement('small');label.textContent=`L${i+1}`;const value=document.createElement('strong');value.textContent=v===null?'—':`${v}°`;d.append(label,value);return d;}));
   $('#adapter-state').textContent=s.adapter?.status.replaceAll('_',' ')??'Waiting for a batch…';
-  $('#pulse').textContent=s.adapter?.operations.map(o=>`${o.louver}: ${o.pca_channel===null?'calibration needed':`CH${o.pca_channel} / ${o.pulse_us.toFixed(1)} µs`}`).join(' · ')??'Channel / pulse unresolved';
+  $('#pulse').textContent=s.adapter?.operations.map(o=>`${o.louver}: ${o.bcm_pin!==undefined?`BCM${o.bcm_pin}`:o.pca_channel===null?'channel pending':`CH${o.pca_channel}`} / ${o.pulse_us===null?'calibration needed':`${o.pulse_us.toFixed(1)} µs`}`).join(' · ')||'No mapped output in this batch';
   $('#json').textContent=JSON.stringify({batch:s.last_batch,adapter:s.adapter},null,2);
   if(s.error)feedback(s.error);
   updateLimits();

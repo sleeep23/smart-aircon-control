@@ -1,6 +1,6 @@
 # Smart Aircon Control
 
-카메라 입력과 루버 출력을 연결하는 협업용 베이스라인. 현재 하드웨어 출력은 **dry-run**이며 웹에서도 실제 I2C 쓰기는 발생하지 않는다.
+카메라 입력과 루버 출력을 연결하는 협업용 베이스라인. 기본 출력은 **dry-run**이다. GPIO 직접 연결 서보는 별도 보정과 명시적 bench 활성화를 지원하며, PCA9685 경로는 기존 dry-run을 유지한다.
 
 비공개 저장소: [sleeep23/smart-aircon-control](https://github.com/sleeep23/smart-aircon-control)
 
@@ -32,6 +32,22 @@ aircon-web --port 8080
 브라우저에서 http://127.0.0.1:8080 에 접속한다. 웹 서버는 127.0.0.1에만 바인딩한다. L1~L6 선택 → 개방각 입력 → Apply target으로 같은 스케줄러·어댑터의 dry-run 실행 계획을 확인한다. 웹은 표준 라이브러리만으로 실행된다.
 
 탭이 보이는 동안 heartbeat가 목표를 유지한다. 탭 숨김·종료 시 release를 요청하고, 요청이 전달되지 않으면 1.5초 lease 만료 후 idle을 계획한다. 이는 즉시 비상정지가 아니다. 진행 중인 배치와 정착 시간을 마친 뒤 복귀한다. 표시 각도는 시간 기반 추정이며 실제 피드백이 아니다.
+
+## GPIO18 직접 연결 서보
+
+Pi 5용 `gpiozero` + `lgpio` 백엔드를 추가했다. GPIO 번호는 **BCM** 기준이며 GPIO18은 물리 12번이다. 기본 `gpio_config.json`은 **L1→GPIO18**, L2~L6 미연결, 펄스 보정점 null, 검증 false다. 현재 배선·서보 모델·전원은 원격에서 확정하지 못했으므로 기본값으로 실제 PWM을 출력하지 않는다.
+
+기존 Pi 가상환경에 gpiozero·lgpio가 설치돼 있다면 재설치하지 않고 업데이트한다.
+
+```bash
+git pull --ff-only
+python -m pip install -e .
+aircon-web --backend gpio --port 8080
+```
+
+이 명령은 **GPIO dry-run**이다. GPIO 라이브러리를 import하거나 핀을 claim하지 않으며 웹에서 L1만 선택 가능하다. 출력 로그는 `adapter_events.jsonl`이고 `bcm_pin: 18`, `pulse_us: null`, `blocked_missing_calibration`을 확인할 수 있다. GPIO 직접 연결과 PCA9685 I2C 연결은 별도 백엔드이며, PCA 채널 보정표를 GPIO 핀 번호로 해석하지 않는다.
+
+실제 출력 준비·활성화 절차는 [GPIO bench 안내](docs/gpio-bench.md)에 있다. 현장 확인 전에는 `--enable-hardware`를 사용하지 않는다. 라이브러리가 없는 환경에서만 `python -m pip install -e '.[gpio]'`로 선택 설치할 수 있다. 기본 Mac 설치와 CI는 GPIO 라이브러리를 요구하지 않는다.
 
 ## 원격 Pi 접속
 
