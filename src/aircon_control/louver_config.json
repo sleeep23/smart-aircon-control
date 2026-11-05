@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "direction_mapping_calibrated": false,
+  "servo_calibration_verified": false,
+  "sector_to_louver": {
+    "S1": "L1", "S2": "L2", "S3": "L3",
+    "S4": "L4", "S5": "L5", "S6": "L6"
+  },
+  "open_deg": [60, 60, 60, 60, 60, 60],
+  "idle_deg": [0, 0, 0, 0, 0, 0],
+  "min_deg": [0, 0, 0, 0, 0, 0],
+  "max_deg": [75, 75, 75, 75, 75, 75],
+  "valid_for_ms": 500,
+  "servo_calibration": {
+    "L1": null, "L2": null, "L3": null,
+    "L4": null, "L5": null, "L6": null
+  }
+}

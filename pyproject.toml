@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smart-aircon-control"
+version = "0.1.0"
+description = "Camera-to-louver baseline with a dry-run manual control console"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+vision = ["numpy>=1.24,<3", "opencv-python-headless>=4.8,<5"]
+hardware = ["Adafruit-Blinka", "adafruit-circuitpython-pca9685"]
+
+[project.scripts]
+aircon-web = "aircon_control.web_server:main"
+aircon-run = "aircon_control.pipeline:main"
+aircon-adapter = "aircon_control.hardware_adapter:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+aircon_control = ["*.json", "web/*.html", "web/*.css", "web/*.js"]

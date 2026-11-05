@@ -1,0 +1,100 @@
+# Smart Aircon Control
+
+카메라 입력과 루버 출력을 연결하는 협업용 베이스라인. 현재 하드웨어 출력은 **dry-run**이며 웹에서도 실제 I2C 쓰기는 발생하지 않는다.
+
+비공개 저장소: [sleeep23/smart-aircon-control](https://github.com/sleeep23/smart-aircon-control)
+
+```text
+VideoSource / PiCameraSource
+        ↓ Frame(index, time_s, image)
+교체 가능한 Algorithm.process(frame)
+        ↓ 관측 상태·선택 구역
+LouverCommandBuilder + 방향/각도 설정
+        ↓ L1..L6 목표 개방각
+LouverScheduler (최신 목표 1개, 최대 2채널, 1초 배치)
+        ↓ move_batch.moves
+HardwareAdapter → 보정표 → PCA9685 backend
+
+수동 웹 UI → ManualController ──→ 같은 Scheduler / Adapter
+```
+
+## 시작
+
+Python 3.11 이상. 이 디렉토리를 새 GitHub 저장소의 루트로 사용한다. 원래 실험 폴더나 녹화 자료를 통째로 업로드하지 않는다.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+aircon-web --port 8080
+```
+
+브라우저에서 http://127.0.0.1:8080 에 접속한다. 웹 서버는 127.0.0.1에만 바인딩한다. L1~L6 선택 → 개방각 입력 → Apply target으로 같은 스케줄러·어댑터의 dry-run 실행 계획을 확인한다. 웹은 표준 라이브러리만으로 실행된다.
+
+탭이 보이는 동안 heartbeat가 목표를 유지한다. 탭 숨김·종료 시 release를 요청하고, 요청이 전달되지 않으면 1.5초 lease 만료 후 idle을 계획한다. 이는 즉시 비상정지가 아니다. 진행 중인 배치와 정착 시간을 마친 뒤 복귀한다. 표시 각도는 시간 기반 추정이며 실제 피드백이 아니다.
+
+## 원격 Pi 접속
+
+Pi 터미널에서 기존 가상환경을 이용할 수 있다.
+
+```bash
+cd /home/autodriver/Desktop/IMAGE-DETECTION/smart-aircon-control
+source ../.venv/bin/activate
+python -m pip install -e .
+aircon-web --port 8080
+```
+
+Mac의 별도 터미널에서 포트와 주소를 기존 SSH 접속값으로 바꿔 실행한다.
+
+```bash
+ssh -N -T -p PORT -o PubkeyAuthentication=no \
+  -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:8080:127.0.0.1:8080 autodriver@HOST
+```
+
+그 뒤 Mac에서 http://127.0.0.1:8080 에 접속한다. 로컬·원격 포트는 같은 8080을 사용한다. 다른 포트를 쓰려면 Pi 서버의 `--port`와 터널 양쪽 포트를 함께 변경한다. 이 경로는 SFTP/SCP 없이 SSH 포워딩을 사용한다. 현재 원격 서버가 이를 허용하는지는 아직 확인하지 않았다.
+
+`administratively prohibited` 또는 포워딩 실패가 나면 그 SSH 경로에서는 터널을 사용할 수 없다. SSH 설정을 바꾸지 않고는 Pi 데스크톱/VNC의 브라우저에서 Pi 자체의 localhost 페이지를 사용하거나, 별도로 승인된 사설 네트워크 경로가 필요하다. 이번 서버는 LAN·공개 인터넷에 직접 노출하는 모드를 제공하지 않는다. GitHub Pages는 정적 파일만 제공하므로 이 Pi 제어 서버를 대신할 수 없다.
+
+## 카메라·녹화 입력
+
+```bash
+python -m pip install -e '.[vision]'
+aircon-run --video /absolute/path/to/rgb.avi --output runs/replay_001
+aircon-run --picamera --seconds 30 --output runs/pi_001
+```
+
+Pi에서는 기존 OpenCV·NumPy·시스템 Picamera2가 함께 동작하는 환경을 우선 사용한다. `.[vision]` 설치로 기존 Pi의 패키지를 무조건 교체하지 않는다. Picamera2는 Raspberry Pi OS 시스템 패키지로 제공되어야 한다. 카메라 시각 파일은 영상 옆 `rgb_timestamps.csv`를 자동 사용한다. `--timestamps`로 별도 경로도 지정할 수 있다.
+
+출력: `decisions.jsonl`, `louver_commands.jsonl`, `scheduled_events.jsonl`, `pca9685_dry_run.jsonl`, 설정 스냅샷, `summary.json`. 영상 렌더링은 원래 실험 도구에서 수행하며 이 베이스라인의 파이프라인은 분석 로그에 집중한다.
+
+## 협업 경계
+
+| 담당 | 주로 변경할 파일 | 계약 |
+|---|---|---|
+| 카메라·센서 | `sources.py` | Frame의 시각·영상 반환 |
+| 검출·선택 전략 | `algorithms.py`, 별도 플러그인 | process(Frame) → decision |
+| 구역/루버 대응 | `louver.py`, `louver_config.json` | L1~L6 절대 개방각 |
+| 이동 정책 | `scheduler.py`, `scheduler_config.json` | move_batch.moves |
+| 기구 보정·출력 | `hardware_adapter.py`, 설정 JSON | 채널·펄스폭 |
+| 수동 UI | `web/`, `manual.py`, `web_server.py` | 같은 스케줄러로 수동 목표 전달 |
+
+커스텀 알고리즘은 `--algorithm my_team.yolo:MyAlgorithm`으로 지정할 수 있다. 자세한 계약은 [architecture](docs/architecture.md), 실물 연결 단계는 [hardware](docs/hardware.md), PR 규칙은 [CONTRIBUTING](CONTRIBUTING.md)에 있다.
+
+카메라 자동 실행과 수동 웹은 현재 **서로 다른 실행 모드**다. 웹에서 카메라 모드로 전환하는 기능은 없다. 실제 하드웨어를 연결할 때는 하나의 제어 프로세스가 자동/수동 소유권을 관리하도록 확장해야 한다. 두 프로세스가 동시에 같은 PCA9685를 쓰도록 연결하면 안 된다.
+
+## 검증·저장소
+
+```bash
+python -m pip install -e '.[vision]'
+python -m unittest discover -s tests -v
+```
+
+GitHub Actions는 Python 3.11/3.12/3.13에서 같은 테스트를 실행하도록 구성했다. 실행 결과는 저장소의 Actions에서 확인한다. 녹화·가중치·실험 출력·비밀값은 `.gitignore`로 제외한다. 라이선스는 팀 결정 전이므로 임의의 오픈소스 라이선스를 지정하지 않았다.
+
+접근 권한이 있는 팀원은 다음 명령으로 받는다.
+
+```bash
+git clone https://github.com/sleeep23/smart-aircon-control.git
+cd smart-aircon-control
+```

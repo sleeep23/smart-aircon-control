@@ -1,0 +1,8 @@
+{
+  "i2c_address": 64,
+  "frequency_hz": 50,
+  "reference_clock_speed_hz": 25000000,
+  "min_pulse_us": 500,
+  "max_pulse_us": 2500,
+  "max_simultaneous_moves": 2
+}

@@ -1,0 +1,11 @@
+{
+  "servo_seconds_per_60deg": 0.12,
+  "max_servo_travel_deg": 120,
+  "load_time_multiplier": 3.0,
+  "settle_ms": 250,
+  "transport_margin_ms": 30,
+  "minimum_batch_interval_ms": 1000,
+  "max_simultaneous_moves": 2,
+  "angle_deadband_deg": 2.0,
+  "tick_ms": 20
+}
