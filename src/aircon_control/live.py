@@ -32,10 +32,9 @@ class LiveController(ManualController):
         self.jpeg_sequence = 0
         self.capture_thread = threading.Thread(target=self._capture, daemon=True)
         self.vision_thread = threading.Thread(target=self._vision, daemon=True)
-        import json
-        (self.directory/'vision_config_used.json').write_text(json.dumps(
-            dict(origin=list(origin), offset_deg=offset_deg, algorithm=type(algorithm).__module__+':'+type(algorithm).__name__), indent=2))
-        self.decision_log = (self.directory/'decisions.jsonl').open('w')
+        self.logs.snapshot('vision_config_used.json',
+            dict(origin=list(origin), offset_deg=offset_deg,
+                 algorithm=type(algorithm).__module__+':'+type(algorithm).__name__))
 
     def start(self):
         super().start()
@@ -95,7 +94,6 @@ class LiveController(ManualController):
                 self.frame_condition.notify_all()
 
     def _vision(self):
-        import json
         try:
             import cv2
             sequence = 0
@@ -124,8 +122,7 @@ class LiveController(ManualController):
                     if previous is not None:
                         self.processing_fps = 1/max(now-previous, 1e-6)
                     previous = now
-                    self.decision_log.write(json.dumps(decision, allow_nan=False)+'\n')
-                    self.decision_log.flush()
+                    self.logs.write('decisions', decision)
                 with self.frame_condition:
                     self.jpeg, self.jpeg_sequence = encoded.tobytes(), sequence
                     self.frame_condition.notify_all()
@@ -180,5 +177,3 @@ class LiveController(ManualController):
             if thread.is_alive():
                 thread.join(timeout=5)
         super().close()
-        if not self.vision_thread.is_alive():
-            self.decision_log.close()

@@ -16,3 +16,7 @@ runs/
 frontend/node_modules/
 frontend/.vite/
 .playwright-cli/
+
+# Local access details and diagnostic logs must not be committed.
+.env.*
+*.log

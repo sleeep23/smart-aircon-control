@@ -46,6 +46,7 @@ export default function App() {
  const [logRows, setLogRows] = useState<LogRow[]>([])
  const [logBefore, setLogBefore] = useState<number | null>(null)
  const [logTotal, setLogTotal] = useState(0)
+ const [logPruned, setLogPruned] = useState(0)
  const [logLoading, setLogLoading] = useState(false)
  const [logError, setLogError] = useState('')
  const [imageError, setImageError] = useState(false)
@@ -147,7 +148,7 @@ export default function App() {
    const response = await fetch(`/api/logs?limit=50${before == null ? '' : `&before=${before}`}`, {signal: AbortSignal.timeout(4000)})
    if (!response.ok) throw new Error('로그를 불러오지 못했습니다.')
    const data = await response.json()
-   setLogRows(old => append ? [...old, ...data.items] : data.items); setLogTotal(data.total); setLogBefore(data.next_before)
+   setLogRows(old => append ? [...old, ...data.items] : data.items); setLogTotal(data.retained ?? data.total); setLogPruned(data.pruned ?? 0); setLogBefore(data.next_before)
   } catch (e) {setLogError((e as Error).message)} finally {setLogLoading(false)}
  }
  async function openLog(row: LogRow) {
@@ -155,7 +156,8 @@ export default function App() {
    const response = await fetch(`/api/logs?before=${row.id}&limit=1`, {signal: AbortSignal.timeout(4000)})
    if (!response.ok) throw new Error('원본 로그를 불러오지 못했습니다.')
    const data = await response.json()
-   setDetail({title: `전송 처리 #${row.id} · 원본 JSON`, value: data.items[0] ?? row})
+   if (!data.items[0]) throw new Error('보관 한도로 정리된 로그입니다. 최신 기록을 확인해 주세요.')
+   setDetail({title: `전송 처리 #${row.id} · 원본 JSON`, value: data.items[0]})
   } catch (e) {setFeedback({text: (e as Error).message, error: true})}
  }
  const phase = phaseText[s?.phase ?? ''] ?? '상태 확인 중'
@@ -222,7 +224,7 @@ export default function App() {
     <div className="dashboard-footer"><span><span className={`footer-dot ${usable ? 'online' : ''}`}/>{!connected ? '연결 재시도 중' : `${s?.output_backend === 'gpio' ? 'GPIO / lgpio' : 'PCA9685'} · 배치 간격 ${s?.batch_interval_s.toFixed(2)}초 · 실제 각도 피드백 없음`}</span>{feedback ? <span role={feedback.error ? 'alert' : 'status'} className={`footer-feedback ${feedback.error ? 'text-destructive' : 'text-primary'}`} title={feedback.text}><span>{feedback.text}</span><button aria-label="알림 닫기" onClick={() => setFeedback(null)}>×</button></span> : <span>탭 이동 시 제어 모드 유지 · 방향 매핑 보정 전</span>}</div>
    </Tabs>
   </main>
-  <Dialog open={logsOpen} onOpenChange={setLogsOpen}><DialogContent className="logs-dialog"><DialogHeader><DialogTitle>전체 전송 처리 로그</DialogTitle><DialogDescription>현재 실행 세션의 배치 기록 {logTotal}건 · 시간은 브라우저의 현지 시각입니다. 모의 실행은 실제 전송이 아닙니다.</DialogDescription></DialogHeader><div className="dialog-toolbar"><Button variant="outline" size="sm" disabled={logLoading} onClick={() => loadLogs()}><RotateCcw size={14}/>최신 기록</Button><Button variant="outline" size="sm" asChild><a href="/api/logs/transmissions.jsonl" download><Download size={14}/>전체 JSONL 저장</a></Button></div>{logError && <p role="alert" className="text-destructive">{logError}</p>}<div className="dialog-scroll">{logTable(logRows, true)}{logBefore !== null && <Button variant="outline" className="load-more" disabled={logLoading} onClick={() => loadLogs(logBefore, true)}>{logLoading ? '불러오는 중…' : '이전 기록 50건 더 보기'}</Button>}</div></DialogContent></Dialog>
+  <Dialog open={logsOpen} onOpenChange={setLogsOpen}><DialogContent className="logs-dialog"><DialogHeader><DialogTitle>전체 전송 처리 로그</DialogTitle><DialogDescription>현재 세션 보관 {logTotal}건 · 자동 정리 {logPruned}건. 모의 실행은 실제 전송이 아닙니다.</DialogDescription></DialogHeader><p className="text-xs text-muted-foreground">로그는 용량 제한에 따라 순환 저장됩니다. 전체 저장은 현재 남아 있는 기록만 포함하며 시간은 브라우저의 현지 시각입니다.</p><div className="dialog-toolbar"><Button variant="outline" size="sm" disabled={logLoading} onClick={() => loadLogs()}><RotateCcw size={14}/>최신 기록</Button><Button variant="outline" size="sm" asChild><a href="/api/logs/transmissions.jsonl" download><Download size={14}/>전체 JSONL 저장</a></Button></div>{logError && <p role="alert" className="text-destructive">{logError}</p>}<div className="dialog-scroll">{logTable(logRows, true)}{logBefore !== null && <Button variant="outline" className="load-more" disabled={logLoading} onClick={() => loadLogs(logBefore, true)}>{logLoading ? '불러오는 중…' : '이전 기록 50건 더 보기'}</Button>}</div></DialogContent></Dialog>
   <Dialog open={detail !== null} onOpenChange={open => {if (!open) setDetail(null)}}><DialogContent className="json-dialog"><DialogHeader><DialogTitle>{detail?.title}</DialogTitle><DialogDescription>산출값 → 요청 명령 → 배치 → 어댑터 처리 결과. 실측 각도는 제공되지 않습니다.</DialogDescription></DialogHeader><pre className="json-view">{JSON.stringify(detail?.value, null, 2)}</pre></DialogContent></Dialog>
  </div>
 }

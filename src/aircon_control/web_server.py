@@ -12,6 +12,7 @@ from .louver import DEFAULT_CONFIG
 from .scheduler import DEFAULT_SCHEDULER_CONFIG
 from .hardware_adapter import DEFAULT_PCA_CONFIG
 from .manual import ManualController
+from .log_storage import LogPolicy, MIB
 from .gpio_adapter import DEFAULT_GPIO_CONFIG
 
 
@@ -50,28 +51,28 @@ def make_server(controller, port=8080):
                     return self.reply(200, controller.transmissions(before, limit))
                 except (ValueError, TypeError):
                     return self.reply(400, {'error': 'Invalid log cursor or limit'})
-            downloads = {'/api/logs/transmissions.jsonl': 'transmissions.jsonl',
-                         '/api/logs/scheduled_events.jsonl': 'scheduled_events.jsonl',
-                         '/api/logs/adapter_events.jsonl': 'adapter_events.jsonl'}
+            downloads = {'/api/logs/transmissions.jsonl': 'transmissions',
+                         '/api/logs/scheduled_events.jsonl': 'scheduled_events',
+                         '/api/logs/adapter_events.jsonl': 'adapter_events'}
             if path in downloads:
-                with (controller.directory/downloads[path]).open('rb') as file:
-                    # Snapshot a fixed byte range even while the log continues to grow.
-                    with controller.lock:
-                        size = file.seek(0, 2)
-                    file.seek(0)
+                self.connection.settimeout(3)
+                with controller.logs.snapshot_stream(downloads[path]) as files:
                     self.send_response(200)
                     self.send_header('Content-Type', 'application/x-ndjson')
-                    self.send_header('Content-Length', str(size))
-                    self.send_header('Content-Disposition', 'attachment; filename="'+downloads[path]+'"')
+                    self.send_header('Content-Length', str(sum(size for _, size in files)))
+                    self.send_header('Content-Disposition', 'attachment; filename="'+downloads[path]+'.jsonl"')
                     self.send_header('Cache-Control', 'no-store')
                     self.end_headers()
-                    remaining = size
-                    while remaining:
-                        chunk = file.read(min(65536, remaining))
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        remaining -= len(chunk)
+                    try:
+                        for file, remaining in files:
+                            while remaining:
+                                chunk = file.read(min(65536, remaining))
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                                remaining -= len(chunk)
+                    except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                        pass
                 return
             if self.path == '/stream.mjpg':
                 if not hasattr(controller, 'wait_jpeg'):
@@ -154,6 +155,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--log-dir', type=Path)
+    parser.add_argument('--log-file-mb', type=int, default=5, help='Maximum MiB per JSONL generation')
+    parser.add_argument('--log-backups', type=int, default=2, help='Retained older generations per stream')
+    parser.add_argument('--log-total-mb', type=int, default=200, help='Budget for managed sessions in the log parent directory')
+    parser.add_argument('--log-retention-days', type=float, default=7)
+    parser.add_argument('--log-max-sessions', type=int, default=20)
     parser.add_argument('--louver-config', type=Path, default=DEFAULT_CONFIG)
     parser.add_argument('--scheduler-config', type=Path, default=DEFAULT_SCHEDULER_CONFIG)
     parser.add_argument('--pca-config', type=Path, default=DEFAULT_PCA_CONFIG)
@@ -168,6 +174,12 @@ def main():
     parser.add_argument('--origin', type=float, nargs=2, default=(.5, .5))
     parser.add_argument('--offset-deg', type=float, default=0)
     args = parser.parse_args()
+    try:
+        log_policy = LogPolicy(file_bytes=args.log_file_mb*MIB, backups=args.log_backups,
+            total_bytes=args.log_total_mb*MIB, retention_days=args.log_retention_days,
+            max_sessions=args.log_max_sessions)
+    except ValueError as exc:
+        parser.error(str(exc))
     vision = args.picamera or args.video is not None
     if vision and args.enable_hardware:
         parser.error('Camera integration is dry-run only; remove --enable-hardware')
@@ -184,7 +196,7 @@ def main():
         json.loads(args.scheduler_config.read_text()), json.loads(args.pca_config.read_text()),
         args.log_dir or Path('runs')/datetime.now().strftime('manual_%Y%m%d_%H%M%S_%f'),
         backend=args.backend, gpio_config=json.loads(args.gpio_config.read_text()),
-        enable_hardware=args.enable_hardware, bench_servo_only=args.bench_servo_only, **extra)
+        enable_hardware=args.enable_hardware, bench_servo_only=args.bench_servo_only, log_policy=log_policy, **extra)
     try:
         server = make_server(controller, args.port)
     except Exception:

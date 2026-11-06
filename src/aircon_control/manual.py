@@ -2,21 +2,20 @@
 import copy
 from collections import deque
 from datetime import datetime, timezone
-from itertools import islice
 import json
-from pathlib import Path
 import threading
 import time
 
 from .louver import LOUVERS, LouverCommandBuilder, number
 from .scheduler import LouverScheduler
+from .log_storage import LogStore
 from .hardware_adapter import HardwareAdapter
 from .gpio_adapter import DEFAULT_GPIO_CONFIG, GpioAdapter, GpioServoBackend
 
 
 class ManualController:
     def __init__(self, louver_config, scheduler_config, pca_config, log_dir, *,
-                 backend='pca9685', gpio_config=None, enable_hardware=False, bench_servo_only=False):
+                 backend='pca9685', gpio_config=None, enable_hardware=False, bench_servo_only=False, log_policy=None):
         self.builder = LouverCommandBuilder(louver_config)
         self.scheduler = LouverScheduler(scheduler_config, louver_config)
         if backend not in ('pca9685', 'gpio'):
@@ -44,15 +43,16 @@ class ManualController:
         self.recent_transmissions = deque(maxlen=6)
         self.error = None
         self.started = False
-        self.directory = Path(log_dir)
-        self.directory.mkdir(parents=True, exist_ok=False)
-        self.event_log = (self.directory/'scheduled_events.jsonl').open('w')
-        self.adapter_log = (self.directory/'adapter_events.jsonl').open('w')
-        self.transmission_log = (self.directory/'transmissions.jsonl').open('w')
-        for name, config in [('louver', louver_config), ('scheduler', scheduler_config), ('pca', pca_config)]:
-            (self.directory/f'{name}_config_used.json').write_text(json.dumps(config, indent=2))
-        if backend == 'gpio':
-            (self.directory/'gpio_config_used.json').write_text(json.dumps(self.gpio_config, indent=2))
+        self.logs = LogStore(log_dir, log_policy)
+        self.directory = self.logs.directory
+        try:
+            for name, config in [('louver', louver_config), ('scheduler', scheduler_config), ('pca', pca_config)]:
+                self.logs.snapshot(f'{name}_config_used.json', config)
+            if backend == 'gpio':
+                self.logs.snapshot('gpio_config_used.json', self.gpio_config)
+        except Exception:
+            self.logs.close()
+            raise
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def set_target(self, louver, angle):
@@ -100,8 +100,8 @@ class ManualController:
                 event.update(dry_run=False, actuation_permitted=True, bench_servo_only=True)
             record = (self.adapter.consume(event, now_s=time.monotonic()) if self.gpio_backend is not None
                       else self.adapter.consume(event))
-            self.event_log.write(json.dumps(event)+'\n')
-            self.adapter_log.write(json.dumps(record)+'\n')
+            self.logs.write('scheduled_events', event)
+            self.logs.write('adapter_events', record)
             self.last_event = event
             self.events += 1
             if event['event'] == 'move_batch':
@@ -112,25 +112,13 @@ class ManualController:
                     moves=event['moves'], status=record['status'], dry_run=record['dry_run'],
                     writes_performed=record['writes_performed'], source_mode=event['source_mode'])
                 self.recent_transmissions.append(summary)
-                self.transmission_log.write(json.dumps(dict(**summary, event=event, adapter=record))+'\n')
-        self.event_log.flush()
-        self.adapter_log.flush()
-        self.transmission_log.flush()
+                self.logs.write('transmissions', dict(**summary, event=event, adapter=record))
 
     def transmissions(self, before=None, limit=50):
         """Newest-first cursor page over this session's persisted move batches."""
         with self.lock:
             total = self.transmission_count
-        if type(limit) is not int or not 1 <= limit <= 100:
-            raise ValueError('limit must be between 1 and 100')
-        if before is None:
-            before = total
-        if type(before) is not int or not 0 <= before <= total:
-            raise ValueError('Invalid log cursor')
-        start = max(0, before-limit)
-        with (self.directory/'transmissions.jsonl').open() as file:
-            rows = [json.loads(line) for line in islice(file, start, before)]
-        return dict(items=rows[::-1], total=total, next_before=start if start else None)
+        return self.logs.transmission_page(total, before, limit)
 
     def start(self):
         if self.enable_hardware:
@@ -148,6 +136,7 @@ class ManualController:
                         self.target = None
                     self.scheduler.submit(self._command(now), now)
                     self._record(self.scheduler.tick(now))
+                self.logs.cleanup_if_due()
                 self.end.wait(self.scheduler.config['tick_ms']/1000)
         except Exception as exc:
             self.error = str(exc)
@@ -171,7 +160,7 @@ class ManualController:
                 requested_command=copy.deepcopy(self.scheduler.latest),
                 angle_deadband_deg=self.scheduler.config['angle_deadband_deg'],
                 recent_transmissions=copy.deepcopy(list(self.recent_transmissions)[::-1]),
-                transmission_count=self.transmission_count,
+                transmission_count=self.transmission_count, log_storage=self.logs.state(),
                 lease_remaining_s=max(0, self.lease_until-now) if self.target else 0,
                 phase=phase, batch_interval_s=self.scheduler.interval_s,
                 next_batch_in_s=max(0, active['ready_at']-now) if active else 0,
@@ -184,9 +173,7 @@ class ManualController:
     def close(self):
         self.end.set()
         if not self.started:
-            self.event_log.close()
-            self.adapter_log.close()
-            self.transmission_log.close()
+            self.logs.close()
             return
         if self.thread.is_alive():
             self.thread.join(timeout=2)
@@ -201,6 +188,4 @@ class ManualController:
         finally:
             if self.gpio_backend is not None:
                 self.gpio_backend.close()
-            self.event_log.close()
-            self.adapter_log.close()
-            self.transmission_log.close()
+            self.logs.close()

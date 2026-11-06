@@ -94,3 +94,34 @@ class WebHttpTests(unittest.TestCase):
                 self.assertEqual(response.status, 200)
                 self.assertGreater(len(response.read()), 100)
         self.assertEqual(self.request('/assets/../manual.py')[0], 404)
+
+    def test_rotated_logs_download_and_paging_match_retained_records(self):
+        from aircon_control.log_storage import LogPolicy
+        with tempfile.TemporaryDirectory() as directory:
+            controller = ManualController(json.loads(DEFAULT_CONFIG.read_text()),
+                json.loads(DEFAULT_SCHEDULER_CONFIG.read_text()), json.loads(DEFAULT_PCA_CONFIG.read_text()),
+                Path(directory)/'rotating', log_policy=LogPolicy(file_bytes=4096, backups=1))
+            for tick in range(20):
+                controller.target = {'louver': 'L1', 'opening_deg': 20 if tick % 2 else 60}
+                controller.lease_until = 1000.
+                controller.scheduler.submit(controller._command(float(tick)), float(tick))
+                controller._record(controller.scheduler.tick(float(tick)))
+            server = make_server(controller, 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f'http://127.0.0.1:{server.server_port}'
+            try:
+                with urllib.request.urlopen(base+'/api/logs', timeout=3) as response:
+                    page = json.load(response)
+                self.assertGreater(page['pruned'], 0)
+                with urllib.request.urlopen(base+'/api/logs/transmissions.jsonl', timeout=3) as response:
+                    body = response.read()
+                    self.assertEqual(len(body), int(response.headers['Content-Length']))
+                rows = [json.loads(line) for line in body.splitlines()]
+                self.assertEqual([r['id'] for r in rows], [r['id'] for r in page['items'][::-1]])
+                self.assertEqual(page['retained'], len(rows))
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
+                controller.close()

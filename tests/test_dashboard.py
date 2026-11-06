@@ -56,3 +56,24 @@ class DashboardDataTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.controller.transmissions(**params)
         self.assertEqual(self.controller.transmissions(before=0)['items'], [])
+
+    def test_controller_history_after_rotation_has_no_missing_file_or_offset_errors(self):
+        from aircon_control.log_storage import LogPolicy
+        controller = ManualController(*(json.loads(path.read_text()) for path in
+            (DEFAULT_CONFIG, DEFAULT_SCHEDULER_CONFIG, DEFAULT_PCA_CONFIG)),
+            Path(self.temp.name)/'rotating', log_policy=LogPolicy(file_bytes=4096, backups=0))
+        try:
+            for now in (0., 1., 2., 3.):
+                controller.scheduler.submit(controller._command(now), now)
+                controller._record(controller.scheduler.tick(now))
+            page = controller.transmissions()
+            self.assertEqual(page['total'], 3)
+            self.assertGreater(page['pruned'], 0)
+            self.assertEqual(page['items'][0]['id'], 3)
+            self.assertEqual(page['retained']+page['pruned'], 3)
+            with controller.logs.snapshot_stream('transmissions') as files:
+                rows = [json.loads(line) for handle, size in files for line in handle.read(size).splitlines()]
+            self.assertEqual([r['id'] for r in rows], [r['id'] for r in page['items'][::-1]])
+            self.assertLessEqual(sum(p.stat().st_size for p in controller.directory.glob('transmissions.jsonl*')), 4096)
+        finally:
+            controller.close()

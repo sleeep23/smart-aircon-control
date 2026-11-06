@@ -1,5 +1,7 @@
 # Live dry-run console
 
+Set `WEB_PORT` and `WEB_LOOPBACK` locally using the README. Actual deployment addresses and SSH/web port numbers are intentionally omitted from this repository.
+
 One process owns the Pi camera, detector, manual/automatic mode selection and scheduler. It never opens a GPIO or I²C output backend when a video source is enabled. Start in manual mode, then choose **Automatic · dry run** in the browser.
 
 ## Raspberry Pi
@@ -9,18 +11,18 @@ Run inside the existing environment that can import Picamera2, NumPy and OpenCV.
 ```bash
 git pull --ff-only
 python -m pip install -e .
-aircon-web --picamera --port 8080
+aircon-web --picamera --port "$WEB_PORT"
 ```
 
 Picamera2 is supplied by Raspberry Pi OS. If NumPy/OpenCV are missing, install the `vision` extra using versions compatible with that environment. Do not run another camera recorder/viewer at the same time. The camera uses full sensor field of view at 1280×720, requested 15 FPS; processing FPS and frame age in the console are observed values, not a performance guarantee.
 
-Use the existing SSH forward to open `http://127.0.0.1:8080` on the Mac. The MJPEG stream `/stream.mjpg`, state API and controls share that port. No additional exposed camera port is needed. Each viewer receives JPEG frames; additional viewers increase network load.
+Use the existing SSH forward to open `http://localhost:YOUR_WEB_PORT` on the Mac. The MJPEG stream `/stream.mjpg`, state API and controls share that port. No additional exposed camera port is needed. Each viewer receives JPEG frames; additional viewers increase network load.
 
 ## Local replay
 
 ```bash
 python -m pip install -e '.[vision]'
-aircon-web --video /absolute/path/rgb.mp4 --port 8080
+aircon-web --video /absolute/path/rgb.mp4 --port "$WEB_PORT"
 ```
 
 Replay is paced by recording timestamps when `rgb_timestamps.csv` is alongside the video, otherwise by FPS. EOF displays `ENDED` and requests idle; replay does not loop. Restart for another pass. Source initialization errors appear in the console while manual dry-run controls remain available.
@@ -56,6 +58,15 @@ npm ci
 npm run build
 ```
 
-Use Node.js 22 for development. Build output is written to `src/aircon_control/web/` and is included in the Python package. Commit the source, lockfile and rebuilt bundle together. `npm run dev` proxies API and camera requests to a local `aircon-web` on port 8080. The server's existing loopback-host/origin checks mean writable controls should be tested using the built dashboard served by `aircon-web`, rather than the Vite proxy. CI checks TypeScript, builds the UI and verifies that committed assets match the source.
+Use Node.js 22 for development. Build output is written to `src/aircon_control/web/` and is included in the Python package. Commit the source, lockfile and rebuilt bundle together. `npm run dev` proxies API and camera requests to a local `aircon-web` on the configured web port. The server's existing loopback-host/origin checks mean writable controls should be tested using the built dashboard served by `aircon-web`, rather than the Vite proxy. CI checks TypeScript, builds the UI and verifies that committed assets match the source.
 
 Design references: [shadcn/ui blocks](https://ui.shadcn.com/blocks), [ThingsBoard control widgets](https://thingsboard.io/docs/reference/widgets/widget-library/control-widgets/) and [Grafana logs](https://grafana.com/docs/grafana/latest/visualizations/panels-visualizations/visualizations/logs/).
+
+
+## Bounded logs
+
+`aircon-web` uses rotating JSONL streams: decisions, scheduler events, adapter results and transmission batches. Defaults are 5 MiB per generation, two backups per stream, a 200 MiB managed-session budget, seven days from creation for inactive sessions, and at most 20 sessions. Cleanup runs at startup and approximately every minute. A running session reserves its full maximum budget (61 MiB with defaults) and is protected by a filesystem lock; new sessions are rejected if the active reservations would exhaust the configured budget.
+
+Only session folders with this version's ownership marker are automatically removed. Legacy logs, recording directories and unmarked folders are preserved and are outside this budget. Keep personal calibration files outside generated session folders. The policy applies to the live web server; explicit `aircon-run` experiment outputs are retained separately. Session metadata and the selected policy are snapshotted locally. Downloads merge the currently retained generations in chronological order; UI paging uses persistent batch IDs and identifies records already pruned by rotation.
+
+Use `--log-file-mb`, `--log-backups`, `--log-total-mb`, `--log-retention-days` and `--log-max-sessions` to customize the policy. The parent of `--log-dir` defines the managed-session scope. Stop the server before updating its code or default configuration.
