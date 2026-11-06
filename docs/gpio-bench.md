@@ -20,7 +20,7 @@
 ```bash
 aircon-web --backend gpio --gpio-config /path/to/measured-gpio-config.json \
   --louver-config /path/to/measured-louver-limits.json \
-  --enable-hardware --bench-servo-only --port "$WEB_PORT"
+  --enable-hardware --bench-servo-only
 ```
 
 서버 시작은 측정된 idle로 초기 위치 설정을 계획하므로 실제 활성화 시 첫 몇 초부터 움직일 수 있다. `gpiozero.Servo(initial_value=None)`는 장치 생성 때 기본 중앙 펄스를 보내지 않게 하며, 최초 펄스는 스케줄러의 명시적 이동 배치에서 출력한다. 단순히 GPIO 출력 모드를 설정하는 것도 전기적 변화가 있을 수 있으므로 정상 동작·무움직임을 보장하는 연결 검사는 아니다.

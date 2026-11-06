@@ -13,6 +13,7 @@ from .scheduler import DEFAULT_SCHEDULER_CONFIG
 from .hardware_adapter import DEFAULT_PCA_CONFIG
 from .manual import ManualController
 from .log_storage import LogPolicy, MIB
+from .local_config import resolve_web_port
 from .gpio_adapter import DEFAULT_GPIO_CONFIG
 
 
@@ -153,7 +154,8 @@ def make_server(controller, port=8080):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--port', type=int, default=8080)
+    parser.add_argument('--port', type=int, help='Override WEB_PORT from the environment or local .env')
+    parser.add_argument('--env-file', type=Path, help='Local environment file; defaults to .env in the working directory')
     parser.add_argument('--log-dir', type=Path)
     parser.add_argument('--log-file-mb', type=int, default=5, help='Maximum MiB per JSONL generation')
     parser.add_argument('--log-backups', type=int, default=2, help='Retained older generations per stream')
@@ -175,6 +177,7 @@ def main():
     parser.add_argument('--offset-deg', type=float, default=0)
     args = parser.parse_args()
     try:
+        args.port = resolve_web_port(args.port, args.env_file)
         log_policy = LogPolicy(file_bytes=args.log_file_mb*MIB, backups=args.log_backups,
             total_bytes=args.log_total_mb*MIB, retention_days=args.log_retention_days,
             max_sessions=args.log_max_sessions)

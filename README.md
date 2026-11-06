@@ -4,22 +4,45 @@
 
 기본 실행은 **dry-run**입니다. 화면의 정착 각도는 시간 기반 추정이며 실제 서보 위치 피드백은 없습니다. 현재 기본 인식기는 **빨간 표식의 색상·형태 기반 검출과 단일 대상 위치 연결**을 사용합니다. YOLO 모델은 아직 기본 실행에 연결하지 않았습니다.
 
-[빠른 시작](#빠른-시작) · [Mac 영상 테스트](#mac에서-저장-영상으로-테스트) · [Pi 카메라 실행](#pi에서-카메라와-웹-서버-실행) · [SSH 터널](#mac에서-pi-대시보드-열기) · [화면 사용법](#화면-사용법) · [로그 관리](#로그-용량과-자동-정리) · [협업](#협업과-개발)
+[빠른 시작](#빠른-시작) · [웹 포트 설정](#웹-포트-한-번만-설정하기) · [Mac 영상 테스트](#mac에서-저장-영상으로-테스트) · [Pi 카메라 실행](#pi에서-카메라와-웹-서버-실행) · [SSH 터널](#mac에서-pi-대시보드-열기) · [화면 사용법](#화면-사용법) · [로그 관리](#로그-용량과-자동-정리) · [협업](#협업과-개발)
 
-> **접속 정보 취급:** 실제 서버 주소, 외부·내부 SSH 포트, 웹 접속 포트, 비밀번호와 키는 저장소에 기록하지 않습니다. 아래 `YOUR_…`는 자리표시자입니다. 실제 값은 실행하는 터미널의 환경변수로만 입력하고 `.env`, 접속 명령, 디버그 로그를 커밋하지 마세요.
+> **접속 정보 취급:** 실제 서버 주소, 외부·내부 SSH 포트, 웹 접속 포트, 비밀번호와 키는 저장소에 기록하지 않습니다. 아래 `YOUR_…`는 자리표시자입니다. 실제 값은 로컬 `.env` 또는 터미널 환경변수에만 입력하고 `.env`, 접속 명령, 디버그 로그를 커밋하지 마세요.
 
 ## 빠른 시작
 
 | 목적 | 실행 방법 | 출력 |
 |---|---|---|
-| 웹 조작만 확인 | `aircon-web --port "$WEB_PORT"` | 카메라 없이 수동 dry-run |
-| 녹화 영상으로 전체 흐름 확인 | `aircon-web --video "$VIDEO_PATH" --port "$WEB_PORT"` | 실시간 속도로 재생·인식 |
-| Pi RGB 카메라로 확인 | `aircon-web --picamera --port "$WEB_PORT"` | 카메라·웹·스케줄러 통합 |
+| 웹 조작만 확인 | `aircon-web` | 카메라 없이 수동 dry-run |
+| 녹화 영상으로 전체 흐름 확인 | `aircon-web --video "$VIDEO_PATH"` | 실시간 속도로 재생·인식 |
+| Pi RGB 카메라로 확인 | `aircon-web --picamera` | 카메라·웹·스케줄러 통합 |
 
 - Python **3.11 이상**을 사용합니다.
 - Pi에서는 Picamera2·NumPy·OpenCV가 함께 동작하는 기존 가상환경을 우선 사용합니다.
 - 빌드된 웹 화면을 Python 패키지에 포함하므로 **실행용 Pi에는 Node.js가 필요하지 않습니다.**
 - 웹 서버 한 프로세스가 카메라를 엽니다. 다른 녹화·뷰어 프로그램과 카메라를 동시에 열지 마세요.
+
+## 웹 포트 한 번만 설정하기
+
+저장소 폴더에서 최초 한 번만 실행합니다. 이미 `.env`가 있으면 복사 명령은 덮어쓰지 않습니다.
+
+```bash
+cp -n .env.example .env
+chmod 600 .env
+nano .env
+```
+
+`.env`의 `WEB_PORT=` 오른쪽에 **본인의 기존 웹 포트**를 입력해 저장합니다. 예제 파일에는 실제 값이 없습니다. 이후에는 그 폴더에서 `aircon-web --picamera`만 실행하면 자동으로 읽습니다. `.env`를 셸에서 `source`하거나 포트를 매번 입력할 필요는 없습니다.
+
+우선순위는 **명시적 `--port` → 프로세스 환경변수 `WEB_PORT` → 현재 작업 폴더의 `.env` → 앱 기본값**입니다. 이전에 `WEB_PORT`를 export해둔 터미널에서 파일 값을 사용하려면 `unset WEB_PORT`를 한 번 실행하세요. 설정된 값이 비었거나 유효하지 않으면 카메라를 열기 전에 오류로 중단합니다. 파일과 환경변수 모두 없을 때는 기존 기본 동작을 유지합니다.
+
+```bash
+# Optional: keep private settings outside the deployment folder.
+aircon-web --picamera --env-file /absolute/path/to/private/settings.env
+```
+
+서버는 파일에서 `WEB_PORT`만 읽으며 내용을 실행하거나 다른 키를 환경변수로 내보내지 않습니다. 이 기능은 Python 웹 서버에 적용되며 별도 Mac SSH 터널의 환경변수 설정까지 대신하지는 않습니다.
+
+**업데이트 시 `.env`는 직접 보존하세요.** 실제 `.env`·`.env.*`는 Git과 전달 ZIP에서 제외하고, 값이 비어 있는 `.env.example`만 포함합니다. 코드 폴더를 백업 후 새로 배치한다면 기존 `.env`를 새 폴더로 복사하거나, 배포 폴더 밖의 `--env-file` 경로를 유지하세요.
 
 ## Mac에서 저장 영상으로 테스트
 
@@ -30,9 +53,9 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[vision]'
 
-export WEB_PORT='YOUR_LOCAL_WEB_PORT'
+# Create .env once as described above.
 export VIDEO_PATH='/absolute/path/to/rgb.avi'
-aircon-web --video "$VIDEO_PATH" --port "$WEB_PORT"
+aircon-web --video "$VIDEO_PATH"
 ```
 
 브라우저에서 `http://localhost:YOUR_LOCAL_WEB_PORT/`를 엽니다. 서버 터미널은 실행한 채로 유지합니다.
@@ -85,8 +108,8 @@ print('OpenCV:', cv2.__version__)
 print('Cameras:', Picamera2.global_camera_info())
 PY
 
-export WEB_PORT='YOUR_PI_WEB_PORT'
-aircon-web --picamera --port "$WEB_PORT"
+# Configure the local .env once, then run without --port.
+aircon-web --picamera
 ```
 
 카메라 목록이 나오고 `Louver console` 시작 메시지가 출력되면, 해당 터미널을 유지한 채 Mac에서 터널을 연결합니다. 카메라 입력 모드에서는 실제 하드웨어 출력 활성화를 허용하지 않습니다.
@@ -165,7 +188,7 @@ ssh -N -T \
 필요하면 시작 옵션으로 조절합니다. 총 예산은 최소 한 활성 세션의 예약량 이상이어야 합니다.
 
 ```bash
-aircon-web --picamera --port "$WEB_PORT" \
+aircon-web --picamera \
   --log-file-mb 5 \
   --log-backups 2 \
   --log-total-mb 200 \

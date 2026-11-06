@@ -12,11 +12,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def make_package(output):
-    files = [ROOT/'pyproject.toml', ROOT/'README.md', ROOT/'CONTRIBUTING.md']
+    files = [ROOT/'pyproject.toml', ROOT/'README.md', ROOT/'CONTRIBUTING.md', ROOT/'.env.example']
     files += sorted((ROOT/'docs').glob('*.md'))
     files += [p for p in (ROOT/'src'/'aircon_control').rglob('*')
               if p.is_file() and '__pycache__' not in p.parts
               and p.suffix in {'.py', '.json', '.html', '.css', '.js'}]
+    # This explicit allowlist is intentional: never glob local configuration.
+    for path in files:
+        relative = path.relative_to(ROOT)
+        if any(part.startswith('.env') and part != '.env.example' for part in relative.parts):
+            raise ValueError('Local environment files must not be packaged')
+    template = (ROOT/'.env.example').read_text()
+    assignment = re.search(r'^WEB_PORT=(.*)$', template, re.MULTILINE)
+    if assignment is None or assignment.group(1).strip():
+        raise ValueError('The environment template must not contain a port value')
     manifest = {}
     for path in files:
         text = path.read_text()

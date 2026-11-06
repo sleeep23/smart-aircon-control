@@ -1,6 +1,6 @@
 # Live dry-run console
 
-Set `WEB_PORT` and `WEB_LOOPBACK` locally using the README. Actual deployment addresses and SSH/web port numbers are intentionally omitted from this repository.
+Configure `WEB_PORT` in the local `.env` using the README. Set `WEB_LOOPBACK` separately when creating an SSH tunnel. Actual deployment addresses and SSH/web port numbers are intentionally omitted from this repository.
 
 One process owns the Pi camera, detector, manual/automatic mode selection and scheduler. It never opens a GPIO or I²C output backend when a video source is enabled. Start in manual mode, then choose **Automatic · dry run** in the browser.
 
@@ -11,7 +11,7 @@ Run inside the existing environment that can import Picamera2, NumPy and OpenCV.
 ```bash
 git pull --ff-only
 python -m pip install -e .
-aircon-web --picamera --port "$WEB_PORT"
+aircon-web --picamera
 ```
 
 Picamera2 is supplied by Raspberry Pi OS. If NumPy/OpenCV are missing, install the `vision` extra using versions compatible with that environment. Do not run another camera recorder/viewer at the same time. The camera uses full sensor field of view at 1280×720, requested 15 FPS; processing FPS and frame age in the console are observed values, not a performance guarantee.
@@ -22,7 +22,7 @@ Use the existing SSH forward to open `http://localhost:YOUR_WEB_PORT` on the Mac
 
 ```bash
 python -m pip install -e '.[vision]'
-aircon-web --video /absolute/path/rgb.mp4 --port "$WEB_PORT"
+aircon-web --video /absolute/path/rgb.mp4
 ```
 
 Replay is paced by recording timestamps when `rgb_timestamps.csv` is alongside the video, otherwise by FPS. EOF displays `ENDED` and requests idle; replay does not loop. Restart for another pass. Source initialization errors appear in the console while manual dry-run controls remain available.
@@ -70,3 +70,10 @@ Design references: [shadcn/ui blocks](https://ui.shadcn.com/blocks), [ThingsBoar
 Only session folders with this version's ownership marker are automatically removed. Legacy logs, recording directories and unmarked folders are preserved and are outside this budget. Keep personal calibration files outside generated session folders. The policy applies to the live web server; explicit `aircon-run` experiment outputs are retained separately. Session metadata and the selected policy are snapshotted locally. Downloads merge the currently retained generations in chronological order; UI paging uses persistent batch IDs and identifies records already pruned by rotation.
 
 Use `--log-file-mb`, `--log-backups`, `--log-total-mb`, `--log-retention-days` and `--log-max-sessions` to customize the policy. The parent of `--log-dir` defines the managed-session scope. Stop the server before updating its code or default configuration.
+
+
+## Private local web-port configuration
+
+Copy the empty `.env.example` to `.env` in the working directory, fill `WEB_PORT` locally and restrict file permissions. `aircon-web` reads that value automatically; `--env-file` selects another private file. Explicit `--port` wins over process `WEB_PORT`, then the file value, then the existing app default. Invalid configured values fail before camera initialization. The parser reads only this key, does not execute shell expansions, and does not export file contents to the process environment.
+
+Actual `.env` files are ignored by Git and excluded by the Pi packaging allowlist. The ZIP includes only an empty `.env.example`. Preserve an existing local file when replacing the deployment folder, or keep it outside that folder and use `--env-file`. No deployment values belong in this documentation or the template.
