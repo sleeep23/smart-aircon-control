@@ -1,4 +1,4 @@
-"""Loopback-only manual console. Use SSH forwarding for remote access."""
+"""Loopback-only louver console. Use SSH forwarding for remote access."""
 import argparse
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,6 +38,28 @@ def make_server(controller, port=8080):
         def do_GET(self):
             if not self.host_ok():
                 return self.reply(403, {'error': 'Loopback host required'})
+            if self.path == '/stream.mjpg':
+                if not hasattr(controller, 'wait_jpeg'):
+                    return self.reply(503, {'error': 'Start with --picamera or --video'})
+                self.connection.settimeout(3)
+                self.send_response(200)
+                self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                sequence = 0
+                try:
+                    while not controller.end.is_set():
+                        next_sequence, jpeg = controller.wait_jpeg(sequence)
+                        if jpeg is None or next_sequence == sequence:
+                            continue
+                        sequence = next_sequence
+                        self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: '+str(len(jpeg)).encode()+b'\r\n\r\n'+jpeg+b'\r\n')
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                    pass
+                return
+            if self.path == '/favicon.ico':
+                return self.reply(204, b'', 'image/x-icon')
             if self.path == '/api/state':
                 return self.reply(200, controller.state())
             if self.path == '/api/session':
@@ -66,6 +88,8 @@ def make_server(controller, port=8080):
                     if set(payload) != {'louver', 'opening_deg'}:
                         raise ValueError('Expected louver and opening_deg')
                     controller.set_target(payload['louver'], payload['opening_deg'])
+                elif self.path == '/api/control/mode' and set(payload) == {'mode'} and hasattr(controller, 'set_mode'):
+                    controller.set_mode(payload['mode'])
                 elif self.path == '/api/manual/heartbeat' and not payload:
                     controller.heartbeat()
                 elif self.path == '/api/manual/stop' and not payload:
@@ -79,7 +103,9 @@ def make_server(controller, port=8080):
         def log_message(self, *args):
             pass
 
-    return ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    server.daemon_threads = True
+    return server
 
 
 def main():
@@ -93,12 +119,30 @@ def main():
     parser.add_argument('--gpio-config', type=Path, default=DEFAULT_GPIO_CONFIG)
     parser.add_argument('--enable-hardware', action='store_true')
     parser.add_argument('--bench-servo-only', action='store_true', help='Confirm a single detached servo, no fan/louver load')
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--picamera', action='store_true')
+    source.add_argument('--video', type=Path, help='Paced replay for development; stops at EOF')
+    parser.add_argument('--algorithm', default='red_cap')
+    parser.add_argument('--origin', type=float, nargs=2, default=(.5, .5))
+    parser.add_argument('--offset-deg', type=float, default=0)
     args = parser.parse_args()
-    controller = ManualController(json.loads(args.louver_config.read_text()),
+    vision = args.picamera or args.video is not None
+    if vision and args.enable_hardware:
+        parser.error('Camera integration is dry-run only; remove --enable-hardware')
+    controller_class, extra = ManualController, {}
+    if vision:
+        from .live import LiveController
+        from .sources import PiCameraSource, VideoSource
+        from .algorithms import load_algorithm
+        controller_class = LiveController
+        extra = dict(source_factory=(lambda: PiCameraSource(None)) if args.picamera else (lambda: VideoSource(args.video)),
+                     algorithm=load_algorithm(args.algorithm, origin=tuple(args.origin), offset_deg=args.offset_deg),
+                     origin=tuple(args.origin), offset_deg=args.offset_deg)
+    controller = controller_class(json.loads(args.louver_config.read_text()),
         json.loads(args.scheduler_config.read_text()), json.loads(args.pca_config.read_text()),
         args.log_dir or Path('runs')/datetime.now().strftime('manual_%Y%m%d_%H%M%S_%f'),
         backend=args.backend, gpio_config=json.loads(args.gpio_config.read_text()),
-        enable_hardware=args.enable_hardware, bench_servo_only=args.bench_servo_only)
+        enable_hardware=args.enable_hardware, bench_servo_only=args.bench_servo_only, **extra)
     try:
         server = make_server(controller, args.port)
     except Exception:
@@ -107,7 +151,7 @@ def main():
     try:
         controller.start()
         mode = 'GPIO BENCH OUTPUT ENABLED' if args.enable_hardware else 'DRY RUN'
-        print(f'Manual console: http://127.0.0.1:{server.server_port} ({mode})', flush=True)
+        print(f'Louver console: http://127.0.0.1:{server.server_port} ({mode})', flush=True)
         server.serve_forever()
     except KeyboardInterrupt:
         pass

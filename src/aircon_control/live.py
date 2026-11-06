@@ -1,0 +1,180 @@
+"""Shared latest-frame camera, inference and web preview; strictly dry-run."""
+import copy
+import math
+import threading
+import time
+
+from .manual import ManualController
+
+
+class LiveController(ManualController):
+    def __init__(self, *args, source_factory, algorithm, origin=(.5, .5), offset_deg=0, **kwargs):
+        if kwargs.get('enable_hardware'):
+            raise ValueError('Vision console supports dry-run only')
+        super().__init__(*args, **kwargs)
+        self.source_factory, self.algorithm = source_factory, algorithm
+        self.origin, self.offset = origin, offset_deg
+        self.control_mode = 'manual'
+        self.decision = None
+        self.observed_at = None
+        self.requested = None
+        self.camera_status = 'starting'
+        self.camera_error = None
+        self.processed = 0
+        self.processing_fps = 0.
+        self.frame_condition = threading.Condition()
+        self.raw = None
+        self.raw_sequence = 0
+        self.jpeg = None
+        self.jpeg_sequence = 0
+        self.capture_thread = threading.Thread(target=self._capture, daemon=True)
+        self.vision_thread = threading.Thread(target=self._vision, daemon=True)
+        import json
+        (self.directory/'vision_config_used.json').write_text(json.dumps(
+            dict(origin=list(origin), offset_deg=offset_deg, algorithm=type(algorithm).__module__+':'+type(algorithm).__name__), indent=2))
+        self.decision_log = (self.directory/'decisions.jsonl').open('w')
+
+    def start(self):
+        super().start()
+        self.capture_thread.start()
+        self.vision_thread.start()
+
+    def set_mode(self, mode):
+        if mode not in ('manual', 'auto'):
+            raise ValueError('Expected manual or auto mode')
+        with self.lock:
+            self.release()
+            self.control_mode = mode
+
+    def set_target(self, louver, angle):
+        with self.lock:
+            if self.control_mode != 'manual':
+                raise ValueError('Switch to manual mode before setting a target')
+            super().set_target(louver, angle)
+
+    def _command(self, now):
+        if self.control_mode == 'manual':
+            command = super()._command(now)
+        else:
+            fresh = (self.camera_status == 'running' and self.observed_at is not None
+                     and now-self.observed_at < self.builder.config['valid_for_ms']/1000)
+            decision = copy.deepcopy(self.decision) if fresh else {'status': 'target_lost'}
+            decision['time_s'] = now
+            command = self.builder.build(decision, 'live_camera',
+                                         stop_reason=None if fresh else 'camera_stale_or_unavailable')
+        self.requested = command
+        return command
+
+    def _capture(self):
+        source = None
+        try:
+            source = self.source_factory()
+            start = time.monotonic()
+            for frame in source:
+                if self.end.is_set():
+                    break
+                # File replay follows observation time; live camera naturally blocks on capture.
+                if self.end.wait(max(0, start+frame.time_s-time.monotonic())):
+                    break
+                with self.frame_condition:
+                    self.raw_sequence += 1
+                    self.raw = (frame, time.monotonic())
+                    self.frame_condition.notify_all()
+            with self.lock:
+                self.camera_status = 'ended'
+        except Exception as exc:
+            with self.lock:
+                self.camera_status, self.camera_error = 'error', str(exc)
+        finally:
+            if source is not None:
+                source.close()
+            with self.frame_condition:
+                self.frame_condition.notify_all()
+
+    def _vision(self):
+        import json
+        try:
+            import cv2
+            sequence = 0
+            previous = None
+            while not self.end.is_set():
+                with self.frame_condition:
+                    self.frame_condition.wait_for(lambda: self.raw_sequence != sequence or self.end.is_set(), timeout=.5)
+                    if self.end.is_set():
+                        break
+                    if self.raw_sequence == sequence:
+                        continue
+                    sequence = self.raw_sequence
+                    frame, captured = self.raw
+                decision = self.algorithm.process(frame)
+                image = self._annotate(frame.image.copy(), decision)
+                ok, encoded = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                if not ok:
+                    raise ValueError('JPEG encoding failed')
+                now = time.monotonic()
+                with self.lock:
+                    self.decision, self.observed_at = decision, captured
+                    if self.camera_status not in ('ended', 'error'):
+                        self.camera_status = 'running'
+                    self.processed += 1
+                    if previous is not None:
+                        self.processing_fps = 1/max(now-previous, 1e-6)
+                    previous = now
+                    self.decision_log.write(json.dumps(decision, allow_nan=False)+'\n')
+                    self.decision_log.flush()
+                with self.frame_condition:
+                    self.jpeg, self.jpeg_sequence = encoded.tobytes(), sequence
+                    self.frame_condition.notify_all()
+        except Exception as exc:
+            with self.lock:
+                self.camera_status, self.camera_error = 'error', str(exc)
+
+    def _annotate(self, image, decision):
+        import cv2
+        height, width = image.shape[:2]
+        center = (round(width*self.origin[0]), round(height*self.origin[1]))
+        radius = math.hypot(width, height)
+        for i in range(6):
+            boundary = math.radians(self.offset+i*60-30)
+            end = (round(center[0]+radius*math.cos(boundary)), round(center[1]-radius*math.sin(boundary)))
+            cv2.line(image, center, end, (160, 160, 160), 1)
+            angle = math.radians(self.offset+i*60)
+            label = (round(center[0]+width*.23*math.cos(angle)), round(center[1]-height*.3*math.sin(angle)))
+            selected = decision.get('selected_sector') == f'S{i+1}'
+            cv2.putText(image, f'S{i+1}', label, cv2.FONT_HERSHEY_SIMPLEX, .7,
+                        (80, 240, 80) if selected else (230, 230, 230), 2)
+        box = decision.get('bbox_xywh')
+        if box:
+            x, y, w, h = map(round, box)
+            cv2.rectangle(image, (x, y), (x+w, y+h), (80, 240, 80), 2)
+        cv2.circle(image, center, 5, (255, 255, 255), -1)
+        cv2.putText(image, f"DRY RUN | {decision.get('status')} | {decision.get('selected_sector') or '-'}",
+                    (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .6, (80, 240, 80), 2)
+        return image
+
+    def wait_jpeg(self, sequence):
+        with self.frame_condition:
+            self.frame_condition.wait_for(lambda: self.jpeg_sequence != sequence or self.end.is_set(), timeout=1)
+            return self.jpeg_sequence, self.jpeg
+
+    def state(self):
+        with self.lock:
+            result = super().state()
+            age = None if self.observed_at is None else max(0, time.monotonic()-self.observed_at)
+            result.update(control_mode=self.control_mode, requested_command=copy.deepcopy(self.requested),
+                vision=dict(status=self.camera_status, error=self.camera_error,
+                    decision=copy.deepcopy(self.decision), frame_age_s=age,
+                    stale=age is None or age >= self.builder.config['valid_for_ms']/1000 or self.camera_status != 'running',
+                    processed_frames=self.processed, processing_fps=self.processing_fps))
+            return result
+
+    def close(self):
+        self.end.set()
+        with self.frame_condition:
+            self.frame_condition.notify_all()
+        for thread in (self.capture_thread, self.vision_thread):
+            if thread.is_alive():
+                thread.join(timeout=5)
+        super().close()
+        if not self.vision_thread.is_alive():
+            self.decision_log.close()

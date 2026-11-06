@@ -114,3 +114,7 @@ GitHub Actions는 Python 3.11/3.12/3.13에서 같은 테스트를 실행하도�
 git clone https://github.com/sleeep23/smart-aircon-control.git
 cd smart-aircon-control
 ```
+
+## Live camera dry-run dashboard
+
+Use `aircon-web --picamera` on the Pi, or `aircon-web --video /absolute/path/rgb.mp4` for paced replay. The dashboard combines MJPEG video, red marker sector selection, six louver target angles, scheduler estimates and individual manual control. Camera mode rejects physical output flags. See [live console setup and behavior](docs/live-console.md).

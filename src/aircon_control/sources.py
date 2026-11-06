@@ -77,7 +77,7 @@ class PiCameraSource:
 
     def __iter__(self):
         start, first, index = time.monotonic(), None, 0
-        while time.monotonic()-start < self.seconds:
+        while self.seconds is None or time.monotonic()-start < self.seconds:
             request = self.camera.capture_request()
             now = time.monotonic()
             try:
