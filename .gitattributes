@@ -1,0 +1,2 @@
+# Committed production bundles are rebuilt from frontend/ by CI.
+src/aircon_control/web/assets/* linguist-generated=true -whitespace

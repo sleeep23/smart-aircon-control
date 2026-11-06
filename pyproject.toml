@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "smart-aircon-control"
 version = "0.1.0"
-description = "Camera-to-louver baseline with a dry-run manual control console"
+description = "Camera-to-louver baseline with a Korean operations dashboard"
 requires-python = ">=3.11"
 dependencies = []
 
@@ -24,4 +24,4 @@ aircon-gpio-adapter = "aircon_control.gpio_adapter:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-aircon_control = ["*.json", "web/*.html", "web/*.css", "web/*.js"]
+aircon_control = ["*.json", "web/*.html", "web/*.css", "web/*.js", "web/assets/*.js", "web/assets/*.css"]

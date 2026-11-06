@@ -12,3 +12,7 @@ runs/
 *.mp4
 *.npz
 *.tar.gz
+
+frontend/node_modules/
+frontend/.vite/
+.playwright-cli/

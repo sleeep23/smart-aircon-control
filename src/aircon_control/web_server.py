@@ -5,6 +5,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import secrets
+from urllib.parse import urlsplit, parse_qs
+import mimetypes
 
 from .louver import DEFAULT_CONFIG
 from .scheduler import DEFAULT_SCHEDULER_CONFIG
@@ -27,7 +29,8 @@ def make_server(controller, port=8080):
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+            # Radix slider geometry and dialog scroll locking use inline styles.
+            self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(body)
 
@@ -38,6 +41,38 @@ def make_server(controller, port=8080):
         def do_GET(self):
             if not self.host_ok():
                 return self.reply(403, {'error': 'Loopback host required'})
+            path = urlsplit(self.path).path
+            if path == '/api/logs':
+                try:
+                    query = parse_qs(urlsplit(self.path).query)
+                    before = int(query['before'][0]) if 'before' in query else None
+                    limit = int(query.get('limit', ['50'])[0])
+                    return self.reply(200, controller.transmissions(before, limit))
+                except (ValueError, TypeError):
+                    return self.reply(400, {'error': 'Invalid log cursor or limit'})
+            downloads = {'/api/logs/transmissions.jsonl': 'transmissions.jsonl',
+                         '/api/logs/scheduled_events.jsonl': 'scheduled_events.jsonl',
+                         '/api/logs/adapter_events.jsonl': 'adapter_events.jsonl'}
+            if path in downloads:
+                with (controller.directory/downloads[path]).open('rb') as file:
+                    # Snapshot a fixed byte range even while the log continues to grow.
+                    with controller.lock:
+                        size = file.seek(0, 2)
+                    file.seek(0)
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/x-ndjson')
+                    self.send_header('Content-Length', str(size))
+                    self.send_header('Content-Disposition', 'attachment; filename="'+downloads[path]+'"')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    remaining = size
+                    while remaining:
+                        chunk = file.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                return
             if self.path == '/stream.mjpg':
                 if not hasattr(controller, 'wait_jpeg'):
                     return self.reply(503, {'error': 'Start with --picamera or --video'})
@@ -64,13 +99,20 @@ def make_server(controller, port=8080):
                 return self.reply(200, controller.state())
             if self.path == '/api/session':
                 return self.reply(200, {'token': token})
-            assets = {'/': ('index.html', 'text/html; charset=utf-8'),
-                      '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
-                      '/style.css': ('style.css', 'text/css; charset=utf-8')}
-            if self.path not in assets:
+            if path == '/':
+                file = WEB/'index.html'
+            elif path.startswith('/assets/'):
+                # Only bundled files, with traversal and nested paths rejected.
+                name = path.removeprefix('/assets/')
+                if not name or '/' in name or '\\' in name or name.startswith('.'):
+                    return self.reply(404, {'error': 'Not found'})
+                file = WEB/'assets'/name
+            else:
                 return self.reply(404, {'error': 'Not found'})
-            file, content_type = assets[self.path]
-            self.reply(200, (WEB/file).read_bytes(), content_type)
+            if not file.is_file():
+                return self.reply(404, {'error': 'Not found'})
+            content_type = mimetypes.guess_type(file.name)[0] or 'application/octet-stream'
+            self.reply(200, file.read_bytes(), content_type+'; charset=utf-8')
 
         def do_POST(self):
             origin = self.headers.get('Origin')

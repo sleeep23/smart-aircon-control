@@ -5,6 +5,7 @@ import threading
 import time
 
 from .manual import ManualController
+from .louver import LouverCommandBuilder
 
 
 class LiveController(ManualController):
@@ -15,6 +16,8 @@ class LiveController(ManualController):
         self.source_factory, self.algorithm = source_factory, algorithm
         self.origin, self.offset = origin, offset_deg
         self.control_mode = 'manual'
+        self.preview_builder = LouverCommandBuilder(self.builder.config)
+        self.computed_command = None
         self.decision = None
         self.observed_at = None
         self.requested = None
@@ -114,6 +117,7 @@ class LiveController(ManualController):
                 now = time.monotonic()
                 with self.lock:
                     self.decision, self.observed_at = decision, captured
+                    self.computed_command = self.preview_builder.build(decision, 'live_camera')
                     if self.camera_status not in ('ended', 'error'):
                         self.camera_status = 'running'
                     self.processed += 1
@@ -163,7 +167,7 @@ class LiveController(ManualController):
             age = None if self.observed_at is None else max(0, time.monotonic()-self.observed_at)
             result.update(control_mode=self.control_mode, requested_command=copy.deepcopy(self.requested),
                 vision=dict(status=self.camera_status, error=self.camera_error,
-                    decision=copy.deepcopy(self.decision), frame_age_s=age,
+                    decision=copy.deepcopy(self.decision), computed_command=copy.deepcopy(self.computed_command), frame_age_s=age,
                     stale=age is None or age >= self.builder.config['valid_for_ms']/1000 or self.camera_status != 'running',
                     processed_frames=self.processed, processing_fps=self.processing_fps))
             return result

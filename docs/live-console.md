@@ -36,3 +36,26 @@ Replay is paced by recording timestamps when `rgb_timestamps.csv` is alongside t
 - Direction mapping is provisional. Output values are **louver opening angles**, not calibrated servo shaft angles or a validated airflow direction. Actual motor control remains a separate calibrated bench workflow.
 
 `runs/manual_.../` contains decision JSONL, scheduled events, adapter results and configuration snapshots. The preview uses RGB only; MLX thermal capture is not part of this integration. Stop with Ctrl-C; the controller finishes its simulated idle return and closes the camera.
+
+
+## Korean operations dashboard
+
+The React dashboard uses shadcn/ui (New York / Radix) components. `실시간 모니터링` and `수동 제어` are **view tabs only**; switching tabs does not call a control endpoint or stop an active manual lease. Explicitly select a mode and press `모드 전환` to change the actual controller mode. Editing a number or slider does not send a target; `각도 적용` submits the selected louver. Hiding the browser window still releases the manual target as before.
+
+`영상 산출` is the camera algorithm's preview, including in manual mode. `명령값` is the scheduler's current requested goal. The recent log shows the angles in batches passed to the adapter, including simulated and blocked batches. `정착 추정` is the scheduler's timer-based pose, never an encoder measurement. Camera previews are marked unavailable once stale. Disconnected displays retain last-known data with a warning.
+
+Recent log rows include wall-clock time, batch targets and adapter result. `전체 로그` pages through persisted batch records in the current run and can download `transmissions.jsonl`. Each log row's JSON includes the corresponding original scheduler event and adapter result. `원본 JSON` opens a frozen snapshot; opening details does not affect control. The dashboard does not publish other files from the recording directory.
+
+At 1366×768 and 1280×720, main panels and the three most recent batches fit the viewport. Smaller screens stack panels and allow scrolling. The Python server serves the committed static bundle: **Node.js is not needed on the Pi**.
+
+### Frontend development
+
+```bash
+cd frontend
+npm ci
+npm run build
+```
+
+Use Node.js 22 for development. Build output is written to `src/aircon_control/web/` and is included in the Python package. Commit the source, lockfile and rebuilt bundle together. `npm run dev` proxies API and camera requests to a local `aircon-web` on port 8080. The server's existing loopback-host/origin checks mean writable controls should be tested using the built dashboard served by `aircon-web`, rather than the Vite proxy. CI checks TypeScript, builds the UI and verifies that committed assets match the source.
+
+Design references: [shadcn/ui blocks](https://ui.shadcn.com/blocks), [ThingsBoard control widgets](https://thingsboard.io/docs/reference/widgets/widget-library/control-widgets/) and [Grafana logs](https://grafana.com/docs/grafana/latest/visualizations/panels-visualizations/visualizations/logs/).

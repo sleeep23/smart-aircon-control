@@ -118,3 +118,10 @@ cd smart-aircon-control
 ## Live camera dry-run dashboard
 
 Use `aircon-web --picamera` on the Pi, or `aircon-web --video /absolute/path/rgb.mp4` for paced replay. The dashboard combines MJPEG video, red marker sector selection, six louver target angles, scheduler estimates and individual manual control. Camera mode rejects physical output flags. See [live console setup and behavior](docs/live-console.md).
+
+
+## 한국어 운영 대시보드
+
+shadcn/ui 기반의 `실시간 모니터링` / `수동 제어` 화면을 제공합니다. 화면 탭 이동은 제어 모드를 바꾸지 않으며, 모드 선택 후 `모드 전환`을 눌러야 실제 모드가 변경됩니다. 숫자·슬라이더 입력도 `각도 적용` 전까지는 초안입니다.
+
+영상 산출값, 스케줄러 명령값, 전송 배치, 시간 기반 정착 추정을 구분합니다. 최근 로그는 요약하고 전체 기록과 원본 JSON은 상세 창에서 확인할 수 있습니다. 실제 각도 피드백은 제공하지 않습니다. Pi 실행 명령은 기존과 같고 Node.js 설치는 필요하지 않습니다. [대시보드 설명과 개발 방법](docs/live-console.md#korean-operations-dashboard)을 참고하세요.

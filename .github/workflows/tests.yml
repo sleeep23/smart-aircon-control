@@ -13,3 +13,19 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -e '.[vision]'
       - run: python -m unittest discover -s tests -v
+
+  dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - name: Verify committed dashboard bundle
+        run: git diff --exit-code -- src/aircon_control/web

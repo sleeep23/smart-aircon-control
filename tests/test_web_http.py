@@ -69,3 +69,28 @@ class WebHttpTests(unittest.TestCase):
         code, state = self.request('/api/manual/stop', {}, headers)
         self.assertEqual(code, 200)
         self.assertIsNone(state['target'])
+
+    def test_log_api_and_download_and_invalid_cursor(self):
+        code, data = self.request('/api/logs?limit=50')
+        self.assertEqual(code, 200)
+        self.assertIn('items', data)
+        self.assertEqual(self.request('/api/logs?limit=101')[0], 400)
+        self.assertEqual(self.request('/api/logs?before=-1')[0], 400)
+        with urllib.request.urlopen(self.base+'/api/logs/transmissions.jsonl', timeout=3) as response:
+            self.assertIn('attachment', response.headers['Content-Disposition'])
+            self.assertEqual(int(response.headers['Content-Length']), len(response.read()))
+        self.assertEqual(self.request('/api/logs/not-allowed.jsonl')[0], 404)
+
+    def test_bundled_dashboard_and_asset_paths(self):
+        import re
+        with urllib.request.urlopen(self.base+'/', timeout=3) as response:
+            html = response.read().decode()
+            self.assertIn('lang="ko"', html)
+            self.assertIn('style-src-attr', response.headers['Content-Security-Policy'])
+        assets = re.findall(r'(?:src|href)="(/assets/[^\"]+)"', html)
+        self.assertEqual(len(assets), 2)
+        for asset in assets:
+            with urllib.request.urlopen(self.base+asset, timeout=3) as response:
+                self.assertEqual(response.status, 200)
+                self.assertGreater(len(response.read()), 100)
+        self.assertEqual(self.request('/assets/../manual.py')[0], 404)

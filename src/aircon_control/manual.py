@@ -1,5 +1,8 @@
 """Single-owner manual service; dry-run default, explicit detached-servo GPIO mode."""
 import copy
+from collections import deque
+from datetime import datetime, timezone
+from itertools import islice
 import json
 from pathlib import Path
 import threading
@@ -37,12 +40,15 @@ class ManualController:
         self.last_adapter = None
         self.last_event = None
         self.events = 0
+        self.transmission_count = 0
+        self.recent_transmissions = deque(maxlen=6)
         self.error = None
         self.started = False
         self.directory = Path(log_dir)
         self.directory.mkdir(parents=True, exist_ok=False)
         self.event_log = (self.directory/'scheduled_events.jsonl').open('w')
         self.adapter_log = (self.directory/'adapter_events.jsonl').open('w')
+        self.transmission_log = (self.directory/'transmissions.jsonl').open('w')
         for name, config in [('louver', louver_config), ('scheduler', scheduler_config), ('pca', pca_config)]:
             (self.directory/f'{name}_config_used.json').write_text(json.dumps(config, indent=2))
         if backend == 'gpio':
@@ -101,8 +107,30 @@ class ManualController:
             if event['event'] == 'move_batch':
                 self.last_batch = event
                 self.last_adapter = record
+                self.transmission_count += 1
+                summary = dict(id=self.transmission_count, recorded_at=datetime.now(timezone.utc).isoformat(),
+                    moves=event['moves'], status=record['status'], dry_run=record['dry_run'],
+                    writes_performed=record['writes_performed'], source_mode=event['source_mode'])
+                self.recent_transmissions.append(summary)
+                self.transmission_log.write(json.dumps(dict(**summary, event=event, adapter=record))+'\n')
         self.event_log.flush()
         self.adapter_log.flush()
+        self.transmission_log.flush()
+
+    def transmissions(self, before=None, limit=50):
+        """Newest-first cursor page over this session's persisted move batches."""
+        with self.lock:
+            total = self.transmission_count
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError('limit must be between 1 and 100')
+        if before is None:
+            before = total
+        if type(before) is not int or not 0 <= before <= total:
+            raise ValueError('Invalid log cursor')
+        start = max(0, before-limit)
+        with (self.directory/'transmissions.jsonl').open() as file:
+            rows = [json.loads(line) for line in islice(file, start, before)]
+        return dict(items=rows[::-1], total=total, next_before=start if start else None)
 
     def start(self):
         if self.enable_hardware:
@@ -140,6 +168,10 @@ class ManualController:
                 hardware_enabled=self.gpio_backend is not None, output_backend=self.backend_name,
                 available_louvers=[name for name in LOUVERS if self.backend_name != 'gpio' or self.gpio_config['louvers'][name] is not None],
                 target=copy.deepcopy(self.target),
+                requested_command=copy.deepcopy(self.scheduler.latest),
+                angle_deadband_deg=self.scheduler.config['angle_deadband_deg'],
+                recent_transmissions=copy.deepcopy(list(self.recent_transmissions)[::-1]),
+                transmission_count=self.transmission_count,
                 lease_remaining_s=max(0, self.lease_until-now) if self.target else 0,
                 phase=phase, batch_interval_s=self.scheduler.interval_s,
                 next_batch_in_s=max(0, active['ready_at']-now) if active else 0,
@@ -154,6 +186,7 @@ class ManualController:
         if not self.started:
             self.event_log.close()
             self.adapter_log.close()
+            self.transmission_log.close()
             return
         if self.thread.is_alive():
             self.thread.join(timeout=2)
@@ -170,3 +203,4 @@ class ManualController:
                 self.gpio_backend.close()
             self.event_log.close()
             self.adapter_log.close()
+            self.transmission_log.close()
