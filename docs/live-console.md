@@ -77,3 +77,14 @@ Use `--log-file-mb`, `--log-backups`, `--log-total-mb`, `--log-retention-days` a
 Copy the empty `.env.example` to `.env` in the working directory, fill `WEB_PORT` locally and restrict file permissions. `aircon-web` reads that value automatically; `--env-file` selects another private file. Explicit `--port` wins over process `WEB_PORT`, then the file value, then the existing app default. Invalid configured values fail before camera initialization. The parser reads only this key, does not execute shell expansions, and does not export file contents to the process environment.
 
 Actual `.env` files are ignored by Git and excluded by the Pi packaging allowlist. The ZIP includes only an empty `.env.example`. Preserve an existing local file when replacing the deployment folder, or keep it outside that folder and use `--env-file`. No deployment values belong in this documentation or the template.
+
+
+## Single-process ownership
+
+`aircon-web` acquires a nonblocking OS file lock before controller construction, camera imports, HTTP binding or GPIO access. One process per OS user is allowed, including different ports, working directories and checkouts that use this version. A second launch exits with `에어컨 웹 서버가 이미 실행 중입니다. 기존 서버를 종료한 뒤 다시 실행하세요. (aircon-web already running)` and leaves the running server untouched.
+
+The lock is scoped by OS user in `/tmp` (independent of `TMPDIR`), not by web port or project folder. Normal exit, startup exceptions and process termination release ownership through the OS. The lock file is intentionally retained; do not delete it while a server is running. A stale PID in an unlocked file does not prevent startup. Browsers and SSH tunnels do not own this lock.
+
+This is a cooperative process lock, not discovery of all camera users. Older app versions, external camera commands, other OS users and standalone GPIO test scripts do not participate. Before the first upgrade, stop the old server and camera/test processes. Never run the standalone motor test alongside a hardware-enabled server.
+
+Pi handoff: preserve the local `.env`, measured calibration, virtual environment and recordings; replace application code only after stopping the existing process. The transfer ZIP omits private deployment values. Install this project without re-resolving optional vision dependencies in an already working Pi environment (`python -m pip install --no-deps -e .`); this avoids changing the validated NumPy/OpenCV combination.
