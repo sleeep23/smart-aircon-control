@@ -1,6 +1,6 @@
 # Live dry-run console
 
-Configure `WEB_PORT` in the local `.env` using the README. Set `WEB_LOOPBACK` separately when creating an SSH tunnel. Actual deployment addresses and SSH/web port numbers are intentionally omitted from this repository.
+Configure `WEB_PORT` in the local `.env` using the [setup guide](setup.md). Use the loopback SSH tunnel in the [README](../README.md). Actual deployment addresses and SSH/web port numbers are intentionally omitted from this repository.
 
 One process owns the Pi camera, detector, manual/automatic mode selection and scheduler. It never opens a GPIO or I²C output backend when a video source is enabled. Start in manual mode, then choose **Automatic · dry run** in the browser.
 
