@@ -74,35 +74,95 @@ class GpioTests(unittest.TestCase):
         self.assertEqual(record['writes_performed'], 1)
         backend.write.assert_called_once_with(18, 1000)
 
-    def test_backend_no_startup_pulse_and_normalized_value_conversion(self):
+    def test_backend_uses_explicit_chip_and_zero_duty_stop(self):
+        self.measured_fixture()
+        self.gpio.update(calibration_verified=True, gpiochip=15)
+        gpio = Mock()
+        gpio.gpiochip_open.return_value = 7
+        gpio.gpio_get_chip_info.return_value = [0, 54, 'gpiochip15', 'pinctrl-rp1']
+        with patch.dict('sys.modules', {'lgpio': gpio, 'gpiozero': None}):
+            backend = GpioServoBackend(self.gpio, enable_hardware=True)
+            gpio.gpiochip_open.assert_called_once_with(15)
+            gpio.gpio_claim_output.assert_not_called()
+            gpio.tx_pwm.assert_not_called()
+            backend.write(18, 1500)
+            gpio.tx_pwm.assert_called_once_with(7, 18, 50., 7.5)
+            with self.assertRaises(ValueError):
+                backend.write(19, 1500)
+            backend.close()
+            self.assertEqual(gpio.tx_pwm.call_args.args, (7, 18, 50., 0))
+            backend.close()
+        gpio.gpiochip_close.assert_called_once_with(7)
+
+    def test_backend_discovers_rp1_without_assuming_chip_number(self):
         self.measured_fixture()
         self.gpio['calibration_verified'] = True
-        with self.assertRaises(ValueError):
-            GpioServoBackend(self.gpio)
-        servo, factory = Mock(), Mock()
-        module, pins_module = Mock(), Mock()
-        module.Servo.return_value = servo
-        pins_module.LGPIOFactory.return_value = factory
-        with patch.dict('sys.modules', {'gpiozero': module, 'gpiozero.pins.lgpio': pins_module}):
+        gpio = Mock()
+        gpio.gpiochip_open.side_effect = [1, 2]
+        gpio.gpio_get_chip_info.side_effect = [
+            [0, 32, 'gpiochip11', 'other'], [0, 54, 'gpiochip15', 'pinctrl-rp1']]
+        with patch.dict('sys.modules', {'lgpio': gpio}), patch.object(Path, 'glob', return_value=[
+                Path('/dev/gpiochip11'), Path('/dev/gpiochip15')]):
             backend = GpioServoBackend(self.gpio, enable_hardware=True)
-            self.assertIsNone(module.Servo.call_args.kwargs['initial_value'])
-            self.assertEqual(module.Servo.call_args.args[0], 18)
-            backend.write(18, 1500)
-            self.assertEqual(servo.value, 0)
+            self.assertEqual(backend.chip, 15)
+            self.assertEqual(backend.handle, 2)
             backend.close()
-        servo.close.assert_called_once()
-        factory.close.assert_called_once()
+        self.assertEqual(gpio.gpiochip_close.call_count, 2)
 
-    def test_web_gpio_mode_only_exposes_configured_pin_and_stays_dry(self):
+    def test_backend_rejects_wrong_or_ambiguous_chip_and_releases_handles(self):
+        self.measured_fixture()
+        self.gpio.update(calibration_verified=True, gpiochip=15)
+        gpio = Mock()
+        gpio.gpio_get_chip_info.return_value = [0, 16, 'gpiochip15', 'touchscreen']
+        with patch.dict('sys.modules', {'lgpio': gpio}):
+            with self.assertRaises(ValueError):
+                GpioServoBackend(self.gpio, enable_hardware=True)
+        gpio.gpiochip_close.assert_called_once()
+        self.gpio['gpiochip'] = None
+        gpio.reset_mock()
+        gpio.gpio_get_chip_info.return_value = [0, 54, 'chip', 'pinctrl-rp1']
+        with patch.dict('sys.modules', {'lgpio': gpio}), patch.object(Path, 'glob', return_value=[
+                Path('/dev/gpiochip11'), Path('/dev/gpiochip15')]):
+            with self.assertRaises(ValueError):
+                GpioServoBackend(self.gpio, enable_hardware=True)
+        self.assertEqual(gpio.gpiochip_close.call_count, 2)
+
+    def test_physical_backend_cannot_enable_l2_instead_of_l1(self):
+        self.measured_fixture()
+        self.gpio['calibration_verified'] = True
+        self.gpio['louvers']['L2'] = self.gpio['louvers']['L1']
+        self.gpio['louvers']['L1'] = None
+        with self.assertRaises(ValueError):
+            GpioServoBackend(self.gpio, enable_hardware=True)
+        with self.assertRaises(ValueError):
+            GpioAdapter(self.louver, self.gpio, backend=Mock())
+
+    def test_mixed_batch_only_writes_l1_and_records_virtual_l2(self):
+        self.measured_fixture()
+        self.gpio['calibration_verified'] = True
+        backend = Mock()
+        event = self.batch()
+        event.update(dry_run=False, actuation_permitted=True, bench_servo_only=True)
+        record = GpioAdapter(self.louver, self.gpio, backend=backend).consume(event, now_s=.1)
+        backend.write.assert_called_once_with(18, 1000)
+        self.assertEqual(record['channel_results'][0]['status'], 'written_no_position_feedback')
+        self.assertFalse(record['channel_results'][0]['dry_run'])
+        self.assertEqual(record['channel_results'][1], dict(louver='L2', opening_deg=0,
+            dry_run=True, status='simulated_unmapped', writes_performed=0))
+
+    def test_web_gpio_mode_exposes_six_inputs_and_stays_dry(self):
         with tempfile.TemporaryDirectory() as folder:
             controller = ManualController(self.louver, json.loads(DEFAULT_SCHEDULER_CONFIG.read_text()),
                 json.loads(DEFAULT_PCA_CONFIG.read_text()), Path(folder)/'logs',
                 backend='gpio', gpio_config=self.gpio)
             try:
-                self.assertEqual(controller.state()['available_louvers'], ['L1'])
+                self.assertEqual(controller.state()['available_louvers'], ['L1', 'L2', 'L3', 'L4', 'L5', 'L6'])
+                self.assertEqual(controller.state()['louver_outputs']['L1']['status'], 'blocked_missing_calibration')
+                self.assertEqual(controller.state()['louver_outputs']['L2']['output_mode'], 'dry_run')
                 self.assertTrue(controller.state()['dry_run'])
-                with self.assertRaises(ValueError):
-                    controller.set_target('L2', 30)
+                for name in ('L2', 'L3', 'L4', 'L5', 'L6'):
+                    controller.set_target(name, 30)
+                    self.assertEqual(controller._command(0)['louver_deg'][int(name[1])-1], 30)
                 controller.set_target('L1', 30)
             finally:
                 controller.close()
@@ -113,3 +173,16 @@ class GpioTests(unittest.TestCase):
                 ManualController(self.louver, json.loads(DEFAULT_SCHEDULER_CONFIG.read_text()),
                     json.loads(DEFAULT_PCA_CONFIG.read_text()), Path(folder)/'logs',
                     backend='gpio', gpio_config=self.gpio, enable_hardware=True, bench_servo_only=True)
+
+    def test_virtual_only_batch_does_not_write_even_when_l1_hardware_enabled(self):
+        self.measured_fixture()
+        self.gpio['calibration_verified'] = True
+        event = self.batch()
+        event['moves'] = [dict(louver='L6', opening_deg=30)]
+        event['target_louver_deg'][5] = 30
+        backend = Mock()
+        record = GpioAdapter(self.louver, self.gpio, backend=backend).consume(event, now_s=.1)
+        backend.write.assert_not_called()
+        self.assertEqual(record['status'], 'simulated_unmapped')
+        self.assertTrue(record['dry_run'])
+        self.assertEqual(record['channel_results'][0]['louver'], 'L6')

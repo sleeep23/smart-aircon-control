@@ -27,8 +27,9 @@ class ManualController:
         self.adapter = (GpioAdapter(louver_config, self.gpio_config) if backend == 'gpio'
                         else HardwareAdapter(louver_config, pca_config))
         if enable_hardware and (not self.gpio_config['calibration_verified'] or
-                sum(item is not None for item in self.gpio_config['louvers'].values()) != 1):
-            raise ValueError('GPIO bench mode requires measured calibration and exactly one configured servo')
+                self.gpio_config['louvers']['L1'] is None or
+                any(self.gpio_config['louvers'][name] is not None for name in LOUVERS[1:])):
+            raise ValueError('GPIO bench mode requires measured calibration and only L1 configured')
         self.enable_hardware = enable_hardware
         self.gpio_backend = None
         self.lock = threading.RLock()
@@ -61,8 +62,6 @@ class ManualController:
                 raise ValueError('Controller unavailable')
             if louver not in LOUVERS or not number(angle):
                 raise ValueError('Invalid louver or angle')
-            if self.backend_name == 'gpio' and self.gpio_config['louvers'][louver] is None:
-                raise ValueError('This louver has no GPIO mapping')
             index = LOUVERS.index(louver)
             if not self.builder.config['min_deg'][index] <= angle <= self.builder.config['max_deg'][index]:
                 raise ValueError('Angle outside configured louver range')
@@ -109,7 +108,7 @@ class ManualController:
                 self.last_adapter = record
                 self.transmission_count += 1
                 summary = dict(id=self.transmission_count, recorded_at=datetime.now(timezone.utc).isoformat(),
-                    moves=event['moves'], status=record['status'], dry_run=record['dry_run'],
+                    moves=event['moves'], channel_results=record.get('channel_results', []), status=record['status'], dry_run=record['dry_run'],
                     writes_performed=record['writes_performed'], source_mode=event['source_mode'])
                 self.recent_transmissions.append(summary)
                 self.logs.write('transmissions', dict(**summary, event=event, adapter=record))
@@ -147,6 +146,25 @@ class ManualController:
                 finally:
                     self.gpio_backend = None
 
+    def _louver_outputs(self):
+        outputs = {}
+        for name in LOUVERS:
+            item = self.gpio_config['louvers'][name] if self.backend_name == 'gpio' else None
+            physical = self.gpio_backend is not None and name == 'L1'
+            outputs[name] = dict(
+                output_mode='hardware' if physical else 'dry_run',
+                mapped=item is not None,
+                calibration_ready=bool(item and item['points'] and self.gpio_config['calibration_verified']),
+                bcm_pin=item['bcm_pin'] if item else None,
+                position_feedback=False,
+                status=('hardware_ready_no_feedback' if physical else
+                        'blocked_missing_calibration' if item and not (item['points'] and self.gpio_config['calibration_verified']) else 'dry_run'),
+                last_result=None)
+        for row in self.recent_transmissions:
+            for result in row.get('channel_results', []):
+                outputs[result['louver']]['last_result'] = copy.deepcopy(result)
+        return outputs
+
     def state(self):
         with self.lock:
             now = time.monotonic()
@@ -155,7 +173,8 @@ class ManualController:
                      else 'settling' if active else 'ready_estimate')
             return dict(control_mode='manual', dry_run=self.gpio_backend is None,
                 hardware_enabled=self.gpio_backend is not None, output_backend=self.backend_name,
-                available_louvers=[name for name in LOUVERS if self.backend_name != 'gpio' or self.gpio_config['louvers'][name] is not None],
+                available_louvers=list(LOUVERS),
+                louver_outputs=self._louver_outputs(),
                 target=copy.deepcopy(self.target),
                 requested_command=copy.deepcopy(self.scheduler.latest),
                 angle_deadband_deg=self.scheduler.config['angle_deadband_deg'],

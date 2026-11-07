@@ -66,38 +66,70 @@ def validate_gpio(config):
 
 
 class GpioServoBackend:
+    """Direct lgpio PWM; no gpiozero chip rewriting or startup position pulse."""
     def __init__(self, config, *, enable_hardware=False):
         validate_gpio(config)
         if enable_hardware is not True or not config['calibration_verified']:
             raise ValueError('Explicit enable and measured GPIO calibration required')
-        from gpiozero import Servo
-        from gpiozero.pins.lgpio import LGPIOFactory
+        if config['louvers']['L1'] is None or any(config['louvers'][n] is not None for n in LOUVERS[1:]):
+            raise ValueError('Physical GPIO output is restricted to L1')
+        import lgpio
+        self.gpio = lgpio
         self.config = copy.deepcopy(config)
-        self.factory = LGPIOFactory() if config['gpiochip'] is None else LGPIOFactory(chip=config['gpiochip'])
-        self.servos = {}
+        self.claimed = set()
+        self.handle = None
+        candidates = ([config['gpiochip']] if config['gpiochip'] is not None else
+                      sorted(int(p.name.removeprefix('gpiochip')) for p in Path('/dev').glob('gpiochip*')))
+        matches = []
         try:
-            for item in config['louvers'].values():
-                if item is not None:
-                    pin = item['bcm_pin']
-                    self.servos[pin] = Servo(pin, initial_value=None,
-                        min_pulse_width=config['min_pulse_us']/1e6,
-                        max_pulse_width=config['max_pulse_us']/1e6,
-                        frame_width=config['frame_width_us']/1e6, pin_factory=self.factory)
-        except Exception:
-            self.close()
-            raise
+            for chip in candidates:
+                try:
+                    handle = lgpio.gpiochip_open(chip)
+                except Exception:
+                    if config['gpiochip'] is not None:
+                        raise
+                    continue
+                try:
+                    info = lgpio.gpio_get_chip_info(handle)
+                    if info[3] == 'pinctrl-rp1':
+                        matches.append((chip, handle))
+                        handle = None
+                finally:
+                    if handle is not None:
+                        lgpio.gpiochip_close(handle)
+            if len(matches) != 1:
+                raise ValueError('Expected one accessible pinctrl-rp1 GPIO chip; configure gpiochip explicitly')
+            self.chip, self.handle = matches.pop()
+        finally:
+            for _, handle in matches:
+                lgpio.gpiochip_close(handle)
 
     def write(self, pin, pulse_us):
-        if pin not in self.servos or not number(pulse_us) or not self.config['min_pulse_us'] <= pulse_us <= self.config['max_pulse_us']:
+        item = self.config['louvers']['L1']
+        if (self.handle is None or pin != item['bcm_pin'] or not number(pulse_us)
+                or not self.config['min_pulse_us'] <= pulse_us <= self.config['max_pulse_us']):
             raise ValueError('Invalid GPIO pulse output')
-        low, high = self.config['min_pulse_us'], self.config['max_pulse_us']
-        self.servos[pin].value = 2*(pulse_us-low)/(high-low)-1
+        if pin not in self.claimed:
+            self.gpio.gpio_claim_output(self.handle, pin, 0)
+            self.claimed.add(pin)
+        self.gpio.tx_pwm(self.handle, pin, 1e6/self.config['frame_width_us'],
+                         pulse_us/self.config['frame_width_us']*100)
 
     def close(self):
-        for servo in self.servos.values():
-            servo.close()  # Signal stops; this is not a measured mechanical return.
-        self.servos.clear()
-        self.factory.close()
+        if self.handle is None:
+            return
+        try:
+            for pin in self.claimed:
+                try:
+                    # Keep a valid frequency when stopping PWM (zero duty).
+                    self.gpio.tx_pwm(self.handle, pin, 1e6/self.config['frame_width_us'], 0)
+                    self.gpio.gpio_write(self.handle, pin, 0)
+                finally:
+                    self.gpio.gpio_free(self.handle, pin)
+        finally:
+            self.gpio.gpiochip_close(self.handle)
+            self.handle = None
+            self.claimed.clear()
 
 
 class GpioAdapter:
@@ -106,6 +138,9 @@ class GpioAdapter:
         validate_gpio(gpio_config)
         self.louver, self.config = copy.deepcopy(louver_config), copy.deepcopy(gpio_config)
         self.backend = backend
+        if backend is not None and (gpio_config['louvers']['L1'] is None or any(
+                gpio_config['louvers'][name] is not None for name in LOUVERS[1:])):
+            raise ValueError('Physical GPIO output is restricted to L1')
         if backend is not None and not gpio_config['calibration_verified']:
             raise ValueError('Hardware requires verified measured calibration')
         for i, name in enumerate(LOUVERS):
@@ -130,7 +165,7 @@ class GpioAdapter:
             raise ValueError('Unknown scheduler event')
         record = dict(event_sequence=seq, source_event=kind, adapter_backend='gpio',
             dry_run=self.backend is None, writes_performed=0, operations=[],
-            missing_calibration=[], skipped_unmapped=[], status='not_a_servo_write')
+            missing_calibration=[], skipped_unmapped=[], channel_results=[], status='not_a_servo_write')
         if kind == 'move_batch':
             moves, goal = event.get('moves'), event.get('target_louver_deg')
             ready = event.get('next_batch_not_before_s')
@@ -150,15 +185,20 @@ class GpioAdapter:
                 item = self.config['louvers'][name]
                 if item is None:
                     record['skipped_unmapped'].append(name)
+                    record['channel_results'].append(dict(louver=name, opening_deg=angle,
+                        dry_run=True, status='simulated_unmapped', writes_performed=0))
                     continue
                 pulse = interpolate_pulse(item['points'], angle) if item['points'] else None
                 if pulse is None:
                     record['missing_calibration'].append(name)
+                record['channel_results'].append(dict(louver=name, opening_deg=angle,
+                    dry_run=self.backend is None, writes_performed=0,
+                    status='blocked_missing_calibration' if pulse is None else 'would_write'))
                 record['operations'].append(dict(louver=name, opening_deg=angle,
                     bcm_pin=item['bcm_pin'], pulse_us=pulse,
                     duty_fraction=pulse/self.config['frame_width_us'] if pulse is not None else None))
             record['status'] = ('blocked_missing_calibration' if record['missing_calibration'] else
-                                'would_write' if record['operations'] else 'skipped_unmapped')
+                                'would_write' if record['operations'] else 'simulated_unmapped')
             if self.backend is not None and record['operations']:
                 if (event.get('dry_run') is not False or event.get('actuation_permitted') is not True
                     or event.get('source_mode') != 'manual_web' or event.get('bench_servo_only') is not True
@@ -169,9 +209,12 @@ class GpioAdapter:
                     for op in record['operations']:
                         self.backend.write(op['bcm_pin'], op['pulse_us'])
                         record['writes_performed'] += 1
+                        result = next(r for r in record['channel_results'] if r['louver'] == op['louver'])
+                        result.update(status='written_no_position_feedback', writes_performed=1, dry_run=False)
                     record['status'] = 'written_no_position_feedback'
                 except Exception as exc:
                     raise RuntimeError(f'GPIO write failed after {record["writes_performed"]} writes; physical state unknown') from exc
+            record['dry_run'] = record['writes_performed'] == 0
             self.busy_until = ready
         self.session, self.last_sequence, self.last_time = session, seq, now
         return record

@@ -15,6 +15,7 @@ from .manual import ManualController
 from .log_storage import LogPolicy, MIB
 from .local_config import resolve_web_port
 from .gpio_adapter import DEFAULT_GPIO_CONFIG
+from .instance_lock import single_instance
 
 
 WEB = Path(__file__).with_name('web')
@@ -152,7 +153,7 @@ def make_server(controller, port=8080):
     return server
 
 
-def main():
+def _main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, help='Override WEB_PORT from the environment or local .env')
     parser.add_argument('--env-file', type=Path, help='Local environment file; defaults to .env in the working directory')
@@ -215,6 +216,14 @@ def main():
     finally:
         server.server_close()
         controller.close()
+
+
+def main():
+    try:
+        with single_instance():
+            _main()
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 if __name__ == '__main__':
