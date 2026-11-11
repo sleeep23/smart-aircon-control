@@ -2,6 +2,10 @@
 
 Pi 카메라 영상과 표식 인식, 구역 선택, 6개 루버 목표각·스케줄러 상태를 확인하는 운영 대시보드입니다.
 
+기본 검출기는 **학습된 YOLO26n 코카콜라 뚜껑 모델**입니다. 먼저 [YOLO26n 학습·실행 안내](docs/yolo26-cap.md)에 따라
+train 6개·val 2개·test 2개 영상을 준비하고 파인튜닝하세요. 아직 학습을 실행하지 않았다면 `best.pt`는 없습니다.
+기존 색상 검출 비교는 `--algorithm red_cap`으로 명시적으로 선택합니다.
+
 ## 실시간 카메라 실행과 노트북에서 보기
 
 코드·카메라 가상환경·Pi의 로컬 `.env`가 이미 설정된 환경을 기준으로 합니다. 아래 `YOUR_…`는 자리표시자이며, 기존 접속 정보로 바꿔 입력합니다. `YOUR_WEB_PORT`는 Pi의 `.env`에 설정된 웹 포트와 동일하게 사용합니다.
@@ -16,7 +20,7 @@ Pi 카메라 영상과 표식 인식, 구역 선택, 6개 루버 목표각·스�
 
 ```bash
 cd smart-aircon-control
-aircon-web --picamera
+aircon-web --picamera --weights /absolute/path/to/best.pt
 ```
 
 이 터미널은 실행한 채로 둡니다. 이미 실행 중이라는 안내가 나오면 기존 서버를 사용하고, 재시작할 때만 기존 서버를 먼저 종료합니다.
@@ -58,4 +62,5 @@ ssh -N -T \
 - [최초 설정·코드 교체·로컬 영상 테스트](docs/setup.md)
 - [화면·로그·중복 실행 상세](docs/live-console.md)
 - [GPIO 단독 서보 시험과 보정](docs/gpio-bench.md)
+- [YOLO26n 파인튜닝·최종 테스트·카메라 연결](docs/yolo26-cap.md)
 - [아키텍처](docs/architecture.md) · [기여 규칙](CONTRIBUTING.md)

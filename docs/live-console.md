@@ -29,7 +29,7 @@ Replay is paced by recording timestamps when `rgb_timestamps.csv` is alongside t
 
 ## What the display means
 
-- The stream has six virtual image sectors and detected marker bounds. The default algorithm detects red cap-like markers, not people or a fine-tuned YOLO model. `--algorithm module:Class`, `--origin X Y` and `--offset-deg N` configure the existing plug-in boundary and sector geometry.
+- The stream has six virtual image sectors and detected cap bounds. The default algorithm is YOLO26n fine-tuned for the single `coke_cap` class; provide the trained `--weights` checkpoint. Training does not run automatically. See [YOLO26 training and deployment](yolo26-cap.md). `--algorithm red_cap` explicitly selects the legacy colour heuristic. `--algorithm module:Class`, `--origin X Y` and `--offset-deg N` retain the plug-in boundary and sector geometry.
 - Selected sector is the hysteresis/confirmation policy output. The decision reason explains confirmation, missing observations and center deadzone. A held sector without a valid current detection does not produce a target opening.
 - Requested angles are the current control goal. Active batch lists moves already dispatched in the simulation. Settled angles and countdown are timing estimates, never physical feedback. Pending goals replace older goals; active batches finish first.
 - Manual controls select any of six louvers, one at a time. The selected opening is requested with the other five at configured idle angles. A visible browser renews its 1.5-second lease. Release, tab hide or lease expiry requests idle. Automatic mode rejects manual targets. Switching modes clears the manual lease; switching to manual requests idle until a new manual target is submitted.

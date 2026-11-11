@@ -1,5 +1,15 @@
 # 인터페이스와 교체 지점
 
+## YOLO26n 검출과 학습
+
+기본 알고리즘은 `yolo26n`이다. `yolo_algorithm.YoloCapAlgorithm`이 학습된 `coke_cap` 박스를
+공통 Detection으로 변환하고 기존 SectorPolicy를 사용한다. 이 경로에서는 HSV 검출을 실행하지 않는다.
+모델의 클래스·가중치 존재를 시작 시 검증하며 누락 시 색상 검출로 대체하지 않는다.
+`--algorithm red_cap`은 기존 색상 검출 비교용이다.
+YOLO 결과에는 `heuristic_score` 대신 `detection_confidence`와 `inference_ms`가 포함된다.
+`training.py`는 6/2/2 영상 단위 데이터 검증, train/val 파인튜닝, 별도 test 평가를 제공한다.
+자세한 실행 절차는 [YOLO26n 안내](yolo26-cap.md)를 참고한다.
+
 ## 입력
 
 `sources.Frame(index: int, time_s: float, image: BGR ndarray)`를 사용한다. time_s는 첫 관측 이후 초이며 단조 증가해야 한다. 녹화 입력은 Pi의 호스트 읽기 완료 시각을 재생하고, 없을 때만 명목 FPS로 대체한다. 이 시각은 카메라 노출 시각과 다를 수 있다. 카메라 입력 API는 `sources.py`에 격리했다.

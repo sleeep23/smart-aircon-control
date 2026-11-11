@@ -34,7 +34,8 @@ class LiveController(ManualController):
         self.vision_thread = threading.Thread(target=self._vision, daemon=True)
         self.logs.snapshot('vision_config_used.json',
             dict(origin=list(origin), offset_deg=offset_deg,
-                 algorithm=type(algorithm).__module__+':'+type(algorithm).__name__))
+                 algorithm=type(algorithm).__module__+':'+type(algorithm).__name__,
+                 detector_config=getattr(algorithm, 'metadata', None)))
 
     def start(self):
         super().start()
@@ -148,6 +149,10 @@ class LiveController(ManualController):
         if box:
             x, y, w, h = map(round, box)
             cv2.rectangle(image, (x, y), (x+w, y+h), (80, 240, 80), 2)
+            confidence = decision.get('detection_confidence')
+            if confidence is not None:
+                cv2.putText(image, f'coke_cap {confidence:.2f}', (x, max(15, y-6)),
+                            cv2.FONT_HERSHEY_SIMPLEX, .5, (80, 240, 80), 1)
         cv2.circle(image, center, 5, (255, 255, 255), -1)
         cv2.putText(image, f"DRY RUN | {decision.get('status')} | {decision.get('selected_sector') or '-'}",
                     (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .6, (80, 240, 80), 2)
