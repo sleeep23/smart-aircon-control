@@ -11,6 +11,7 @@ export type ControllerState = {
  limits: Record<string, [number, number]>; error: string | null; angle_deadband_deg: number;
  recent_transmissions: LogRow[]; transmission_count: number;
  vision?: { status: string; error: string | null; stale: boolean; frame_age_s: number | null;
+   preview_stale?: boolean; preview_age_s?: number | null; preview_stale_after_s?: number;
    processing_fps: number; processed_frames: number; computed_command: Command | null;
    decision: { selected_sector: string | null; observed_sector: string | null; status: string; reason: string; candidate_count: number; [key: string]: unknown } | null }
 }

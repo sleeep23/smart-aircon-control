@@ -110,6 +110,7 @@ export default function App() {
  const usable = connected && !s?.error
  const manual = s?.control_mode === 'manual'
  const fresh = connected && !!vision && !vision.stale
+ const previewFresh = connected && !!vision && !(vision.preview_stale ?? vision.stale)
  const computed = fresh ? vision?.computed_command : null
  const [min, max] = s?.limits[selected] ?? [0, 75]
  const draft = drafts[selected]
@@ -193,18 +194,18 @@ export default function App() {
     </div>
     {issue && <div className="issue-banner" role="alert"><CircleAlert size={15}/><span>{issue}</span></div>}
     <div className="flow-strip" aria-label="카메라에서 명령 전송까지의 처리 흐름">
-     <div className="flow-step"><span className="step-icon"><Camera size={17}/></span><div><span>01 카메라 입력</span><strong>{!vision ? '카메라 미사용' : !connected ? '연결 확인 필요' : vision.error ? '입력 오류' : vision.stale ? '입력 갱신 대기' : `${vision.processing_fps.toFixed(1)} FPS · 수신 중`}</strong></div></div><ArrowRight className="flow-arrow"/>
+     <div className="flow-step"><span className="step-icon"><Camera size={17}/></span><div><span>01 카메라 입력</span><strong>{!vision ? '카메라 미사용' : !connected ? '연결 확인 필요' : vision.error ? '입력 오류' : !previewFresh ? '입력 갱신 대기' : `${vision.processing_fps.toFixed(1)} FPS · 수신 중`}</strong></div></div><ArrowRight className="flow-arrow"/>
      <div className="flow-step"><span className="step-icon"><Expand size={17}/></span><div><span>02 인식 결과</span><strong>{fresh && decision?.selected_sector ? `${decision.selected_sector} 선택` : '유효 구역 대기'}</strong></div></div><ArrowRight className="flow-arrow"/>
      <div className="flow-step"><span className="step-icon"><Wind size={17}/></span><div><span>03 각도 산출{manual ? ' · 자동 미적용' : ''}</span><strong>{computed?.target_louver ? `${computed.target_louver} ${degrees(computed.louver_deg[names.indexOf(computed.target_louver)])}` : computed ? '유휴 각도 산출' : '산출값 대기'}</strong></div></div><ArrowRight className="flow-arrow"/>
      <div className="flow-step"><span className="step-icon"><Send size={17}/></span><div><span>04 명령 전송 {s?.dry_run ? '· 모의' : ''}</span><strong>{!connected ? '상태 확인 필요' : lastResult}</strong></div></div>
     </div>
     <TabsContent value="monitor" forceMount className="view-panel monitor-view">
-     <Card className="camera-card"><SectionTitle icon={<Camera size={16}/>} title="카메라 · 감지 영역" aside={<Pill tone={fresh && !imageError ? 'green' : 'neutral'}><span className="status-dot"/>{!vision ? '미사용' : !connected ? '연결 끊김' : imageError ? '영상 연결 오류' : vision.stale ? '갱신 대기' : '실시간'}</Pill>}/>
+     <Card className="camera-card"><SectionTitle icon={<Camera size={16}/>} title="카메라 · 감지 영역" aside={<Pill tone={previewFresh && !imageError ? 'green' : 'neutral'}><span className="status-dot"/>{!vision ? '미사용' : !connected ? '연결 끊김' : imageError ? '영상 연결 오류' : !previewFresh ? '갱신 대기' : '실시간'}</Pill>}/>
       <div className="video-frame">{vision ? <img key={streamKey} src="/stream.mjpg" alt="카메라 영상, 감지된 표식과 6개 방향 구역" onError={() => setImageError(true)} onLoad={() => setImageError(false)}/> : <div className="video-empty"><Camera size={30}/><strong>카메라 입력이 없습니다</strong><span>카메라를 사용하는 서버에서 영상이 표시됩니다.</span></div>}
-       {vision && (!fresh || imageError) && <div className="video-overlay"><span>{!connected ? '연결 끊김 · 마지막 영상' : vision.error ? '카메라 입력 오류' : imageError ? '영상 연결 오류' : vision.status === 'ended' ? '입력 종료 · 마지막 영상' : '영상 갱신 대기'}</span>{imageError && <Button variant="secondary" size="sm" onClick={() => {setImageError(false); setStreamKey(v => v + 1)}}>영상 재연결</Button>}</div>}
+       {vision && (!previewFresh || imageError) && <div className="video-overlay"><span>{!connected ? '연결 끊김 · 마지막 영상' : vision.error ? '카메라 입력 오류' : imageError ? '영상 연결 오류' : vision.status === 'ended' ? '입력 종료 · 마지막 영상' : '영상 갱신 대기'}</span>{imageError && <Button variant="secondary" size="sm" onClick={() => {setImageError(false); setStreamKey(v => v + 1)}}>영상 재연결</Button>}</div>}
        <span className="video-label">RGB · 가상 구역 S1–S6</span>
       </div>
-      <div className="camera-footer"><div><span>선택 방향</span><strong>{fresh ? decision?.selected_sector ?? '미확정' : '—'}</strong></div><div><span>감지 상태</span><strong>{!fresh ? '입력 대기' : reasonText[decision?.reason ?? ''] ?? '인식 처리 중'}</strong></div><div><span>프레임 경과</span><strong>{vision?.frame_age_s == null ? '—' : `${vision.frame_age_s.toFixed(2)}초`}</strong></div></div>
+      <div className="camera-footer"><div><span>선택 방향</span><strong>{fresh ? decision?.selected_sector ?? '미확정' : '—'}</strong></div><div><span>감지 상태</span><strong>{!previewFresh ? '입력 대기' : !fresh ? '인식 지연 · 제어 미사용' : reasonText[decision?.reason ?? ''] ?? '인식 처리 중'}</strong></div><div><span>프레임 경과</span><strong>{vision?.frame_age_s == null ? '—' : `${vision.frame_age_s.toFixed(2)}초`}</strong></div></div>
      </Card>
      <Card className="angle-card"><SectionTitle icon={<Wind size={16}/>} title="루버별 각도" aside={<Button variant="ghost" size="sm" onClick={snapshot}><Braces size={14}/>원본</Button>}/>
       <div className="angle-table-wrap"><Table className="angle-table"><TableHeader><TableRow><TableHead>루버</TableHead><TableHead>영상 산출</TableHead><TableHead>명령값</TableHead><TableHead>정착 추정</TableHead><TableHead>출력 / 처리 상태</TableHead></TableRow></TableHeader><TableBody>{names.map((name, i) => <TableRow key={name} data-selected={fresh && computed?.target_louver === name}><TableCell className="font-semibold">{name}</TableCell><TableCell className={fresh && computed?.target_louver === name ? 'text-primary font-semibold' : ''}>{degrees(computed?.louver_deg[i])}</TableCell><TableCell className="font-medium">{degrees(s?.requested_command?.louver_deg[i])}</TableCell><TableCell className="text-muted-foreground">{degrees(s?.settled_estimate_deg[i])}</TableCell><TableCell><span className={s?.active_moves.some(m => m.louver === name) ? 'text-primary font-medium' : 'text-muted-foreground'}>{outputText(s, name)}<br/>{angleStatus(name, i)}</span></TableCell></TableRow>)}</TableBody></Table></div>

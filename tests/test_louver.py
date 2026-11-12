@@ -22,6 +22,10 @@ class LouverTests(unittest.TestCase):
         self.assertFalse(cmd['actuation_permitted'])
         self.assertTrue(cmd['dry_run'])
 
+    def test_default_command_lifetime_is_1200_ms(self):
+        cmd = LouverCommandBuilder(self.config).build(self.decision)
+        self.assertEqual(cmd['valid_for_ms'], 1200)
+
     def test_all_unusable_states_ignore_stale_sector(self):
         builder = LouverCommandBuilder(self.config)
         for state in ('waiting', 'target_lost', 'center_deadzone', 'stopped', 'unknown'):
