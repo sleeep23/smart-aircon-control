@@ -145,7 +145,8 @@ class LiveController(ManualController):
             cv2.line(image, center, end, (160, 160, 160), 1)
             angle = math.radians(self.offset+i*60)
             label = (round(center[0]+width*.23*math.cos(angle)), round(center[1]-height*.3*math.sin(angle)))
-            selected = decision.get('selected_sector') == f'S{i+1}'
+            plan = decision.get('sector_plan') or {}
+            selected = f'S{i+1}' in plan if plan else decision.get('selected_sector') == f'S{i+1}'
             cv2.putText(image, f'S{i+1}', label, cv2.FONT_HERSHEY_SIMPLEX, .7,
                         (80, 240, 80) if selected else (230, 230, 230), 2)
         box = decision.get('bbox_xywh')
@@ -156,8 +157,18 @@ class LiveController(ManualController):
             if confidence is not None:
                 cv2.putText(image, f'coke_cap {confidence:.2f}', (x, max(15, y-6)),
                             cv2.FONT_HERSHEY_SIMPLEX, .5, (80, 240, 80), 1)
+        for target in decision.get('targets') or []:
+            x, y, w, h = map(round, target['bbox_xywh'])
+            colour = (80, 240, 80) if target['state'] == 'confirmed' else (0, 200, 255)
+            cv2.rectangle(image, (x, y), (x+w, y+h), colour, 2)
+            cv2.putText(image, f"#{target['track_id']} {target.get('aim') or ''} {target.get('aim_sector') or ''}",
+                        (x, max(15, y-6)), cv2.FONT_HERSHEY_SIMPLEX, .5, colour, 1)
+        roi = decision.get('roi_xyxy')
+        if roi:
+            cv2.rectangle(image, tuple(roi[:2]), tuple(roi[2:]), (255, 160, 0), 1)
         cv2.circle(image, center, 5, (255, 255, 255), -1)
-        cv2.putText(image, f"DRY RUN | {decision.get('status')} | {decision.get('selected_sector') or '-'}",
+        sectors = ','.join(sorted(decision.get('sector_plan') or {})) or decision.get('selected_sector') or '-'
+        cv2.putText(image, f"DRY RUN | {decision.get('status')} | {sectors}",
                     (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .6, (80, 240, 80), 2)
         return image
 
