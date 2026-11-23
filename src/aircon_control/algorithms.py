@@ -58,6 +58,8 @@ def add_algorithm_arguments(parser):
     v2.add_argument('--floor-calibration', type=Path, help='Image->floor homography JSON')
     v2.add_argument('--focal-px', type=float, help='Enable bbox-size range estimate')
     v2.add_argument('--object-size-m', type=float, default=.03)
+    v2.add_argument('--objectives', type=Path,
+                    help='Objective JSON: heat sources, avoid zones, cool/heat mode (docs/algorithm-v2.md)')
     v2.add_argument('--comfort', type=float, nargs=2, metavar=('TEMP_C', 'RH'),
                     help='Room temperature/humidity for --strategy auto')
 
@@ -71,7 +73,7 @@ def algorithm_from_args(args):
         kwargs.update(strategy=args.strategy, max_active_sectors=args.max_active, lead_s=args.lead_s,
                       roi=not args.no_roi, roi_imgsz=args.roi_imgsz, floor_calibration=args.floor_calibration,
                       focal_px=args.focal_px, object_size_m=args.object_size_m,
-                      comfort=tuple(args.comfort) if args.comfort else None)
+                      comfort=tuple(args.comfort) if args.comfort else None, objectives=args.objectives)
         if args.algorithm == 'yolo26n_v2':
             kwargs.update(weights=args.weights or DEFAULT_WEIGHTS, class_names=tuple(args.classes),
                           confidence=args.confidence, imgsz=args.imgsz, device=args.device)

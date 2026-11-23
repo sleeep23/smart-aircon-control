@@ -33,6 +33,7 @@ from .core import Detection, SectorPolicy
 from .geometry import ImagePolarGeometry
 from .louver import DEFAULT_CONFIG, LouverCommandBuilder, LOUVERS
 from .scheduler import DEFAULT_SCHEDULER_CONFIG, LouverScheduler
+from .objectives import ObjectiveModel
 from .tracking import MultiTargetTracker
 from .zone_policy import N_SECTORS, WIDTH, ZonePolicyV2
 
@@ -62,6 +63,15 @@ def _static(b, r):
     return lambda t: (b, r)
 
 
+def _norm(bearing, radius):
+    x, y = polar(bearing, radius)
+    return dict(x=x/SIZE[0], y=y/SIZE[1])
+
+
+STOVE = dict(id='stove', delta_t=8, radius=.12, kind='active', **_norm(15, 300))
+CRIB = dict(id='crib', radius=.04, **_norm(68, 200))
+
+
 SCENARIOS = {
     'single_orbit': dict(duration=36, people=[Person(lambda t: (10*t, 250))],
                          note='one person walks a full circle (sector hand-over x6)'),
@@ -80,24 +90,41 @@ SCENARIOS = {
                     note='two seated people + one walker'),
     'crowd_5': dict(duration=30, people=[Person(_static(b, 240)) for b in (0, 60, 120, 180, 240)],
                     note='five occupied sectors, louver budget 2 -> time sharing'),
+    'stove_two_people': dict(duration=30, budget=1, people=[Person(_static(0, 250)), Person(_static(120, 250))],
+                             objectives=dict(mode='cool', room_temp_c=26, setpoint_c=24, heat_sources=[STOVE]),
+                             note='person A sits next to a stove, B is far; one louver only'),
+    'avoid_crib': dict(duration=20, people=[Person(_static(60, 250))], avoid_sectors={1},
+                       objectives=dict(mode='cool', room_temp_c=28, setpoint_c=24, avoid_zones=[CRIB]),
+                       note='person stands beside a crib (avoid zone) in S2'),
 }
 
-POLICIES = ('v1', 'v2_nolead', 'v2_direct', 'v2_indirect', 'v2_auto', 'v2_budget3')
+POLICIES = ('v1', 'v2_nolead', 'v2_direct', 'v2_indirect', 'v2_auto', 'v2_budget3', 'v2_objective',
+            'v2_objective_indirect', 'v2_objective_heat')
 
 
-def make_policy(name):
+def make_policy(name, spec=None):
     """Return step(t, detections) -> decision."""
+    spec = spec or {}
     if name == 'v1':
         policy = SectorPolicy()
         return lambda t, dets, comfort: policy.step(t, dets, SIZE)
     options = dict(v2_direct=dict(strategy='direct'), v2_indirect=dict(strategy='indirect'),
                    v2_auto=dict(strategy='auto'), v2_budget3=dict(strategy='direct', max_active_sectors=3),
-                   v2_nolead=dict(strategy='direct', lead_s=0.), v2_lead1=dict(strategy='direct', lead_s=1.), v2_noblend=dict(strategy='direct', blend_deg=0.))
+                   v2_nolead=dict(strategy='direct', lead_s=0.), v2_lead1=dict(strategy='direct', lead_s=1.), v2_noblend=dict(strategy='direct', blend_deg=0.),
+                   v2_objective=dict(strategy='direct'), v2_objective_heat=dict(strategy='direct'),
+                   v2_objective_indirect=dict(strategy='indirect'))
     if name not in options:
         raise ValueError(f'Unknown policy {name}')
     tracker = MultiTargetTracker()
     kwargs = dict(lead_s=.8, max_active_sectors=2)
     kwargs.update(options[name])
+    if spec.get('budget'):
+        kwargs['max_active_sectors'] = spec['budget']
+    if name.startswith('v2_objective'):
+        config = dict(spec.get('objectives') or dict(room_temp_c=26, setpoint_c=24))
+        if name.endswith('_heat'):
+            config.update(mode='heat', room_temp_c=18, setpoint_c=22)
+        kwargs['objectives'] = ObjectiveModel.from_dict(config)
     policy = ZonePolicyV2(ImagePolarGeometry(), **kwargs)
     return lambda t, dets, comfort: policy.step(t, tracker.step(t, dets, SIZE), SIZE, comfort)
 
@@ -127,7 +154,7 @@ def run(scenario, policy_name, *, fps=10, infer_ms=120, seed=0, jitter_px=6, mis
     builder = LouverCommandBuilder(louver_config, session_id=str(uuid.UUID(int=seed)))
     scheduler = LouverScheduler(scheduler_config, louver_config)
     scheduler.pose = louver_config['idle_deg'][:]  # assume homed: score steady-state, not boot time
-    step = make_policy(policy_name)
+    step = make_policy(policy_name, spec)
     sector_of_louver = {v: int(k[1:])-1 for k, v in louver_config['sector_to_louver'].items()}
     idle = louver_config['idle_deg']
     tick = scheduler_config['tick_ms']/1000
@@ -164,7 +191,7 @@ def run(scenario, policy_name, *, fps=10, infer_ms=120, seed=0, jitter_px=6, mis
         truth = [true_sector(polar(*p.path(now))) for p in spec['people']]
         rows.append((now, truth, open_sectors))
         now = round(now+tick, 6)
-    result = score(rows, tick)
+    result = score(rows, tick, spec.get('avoid_sectors', ()))
     result.update(scenario=scenario, policy=policy_name, moves=moves, travel_deg=round(travel, 1),
                   policy_ms_p50=round(statistics.median(compute_ms), 4) if compute_ms else None)
     if timeline:
@@ -172,8 +199,10 @@ def run(scenario, policy_name, *, fps=10, infer_ms=120, seed=0, jitter_px=6, mis
     return result
 
 
-def score(rows, dt):
+def score(rows, dt, avoid_sectors=()):
     served = beside = unserved = person_time = 0.
+    avoid_open = 0.
+    by_person = {}
     open_time = false_open = 0.
     exposure, longest = {}, 0.
     settle = {}  # person -> (sector, since, served_at)
@@ -183,6 +212,8 @@ def score(rows, dt):
         near = occupied | {(s+d) % N_SECTORS for s in occupied for d in (-1, 1)}
         if any(s is None for s in truth):
             near = set(range(N_SECTORS))  # someone under the unit: every outlet reaches them
+        if open_sectors & set(avoid_sectors):
+            avoid_open += dt
         for s in open_sectors:
             open_time += dt
             if s not in near:
@@ -195,6 +226,7 @@ def score(rows, dt):
             direct = sector in open_sectors
             if direct:
                 served += dt
+                by_person[person] = by_person.get(person, 0.)+dt
             elif open_sectors & neighbours:
                 beside += dt
             else:
@@ -212,6 +244,9 @@ def score(rows, dt):
     return dict(served=round(served/total, 3), beside=round(beside/total, 3), unserved=round(unserved/total, 3),
                 false_open=round(false_open/open_time, 3) if open_time else 0.,
                 max_direct_s=round(longest, 1),
+                avoid_open=round(avoid_open/(len(rows)*dt), 3) if avoid_sectors else None,
+                served_by_person=[round(by_person.get(i, 0.)/(len(rows)*dt), 3)
+                                  for i in range(len(rows[0][1]) if rows else 0)],
                 acquire_s=round(statistics.median(acquire), 2) if acquire else None,
                 handover_s=round(statistics.median(handover), 2) if handover else None)
 
@@ -270,7 +305,10 @@ def main():
                 if key in merged:
                     continue
                 values = [r[key] for r in runs if r[key] is not None]
-                merged[key] = round(statistics.mean(values), 3) if values else None
+                if values and isinstance(values[0], list):
+                    merged[key] = [round(statistics.mean(v), 3) for v in zip(*values)]
+                else:
+                    merged[key] = round(statistics.mean(values), 3) if values else None
             results.append(merged)
     table = markdown(results)
     print(table)

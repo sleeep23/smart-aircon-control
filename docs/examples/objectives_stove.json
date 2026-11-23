@@ -1,0 +1,13 @@
+{
+  "mode": "cool",
+  "room_temp_c": 26,
+  "setpoint_c": 24,
+  "surplus_weight": 0.1,
+  "heat_sources": [
+    {"id": "hot_bottle", "x": 0.78, "y": 0.42, "delta_t": 8, "radius": 0.12, "kind": "active"},
+    {"id": "sunlit_wall", "x": 0.15, "y": 0.85, "delta_t": 4, "radius": 0.1, "kind": "passive"}
+  ],
+  "avoid_zones": [
+    {"id": "crib", "x": 0.2, "y": 0.15, "radius": 0.05}
+  ]
+}

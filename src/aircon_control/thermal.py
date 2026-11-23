@@ -79,7 +79,7 @@ def hotspots(frame, *, above_c=None, upsample=8, min_pixels=2):
     import numpy as np
     frame = np.nan_to_num(frame, nan=float(np.nanmedian(frame)))
     threshold = above_c if above_c is not None else float(np.median(frame)+3)
-    big = cv2.resize(frame, None, fx=upsample, fy=upsample, interpolation=cv2.INTER_CUBIC)
+    big = cv2.resize(frame, None, fx=upsample, fy=upsample, interpolation=cv2.INTER_LINEAR)  # no overshoot: peak stays physical
     mask = (big > threshold).astype('uint8')
     count, labels, stats, centroids = cv2.connectedComponentsWithStats(mask)
     out = []
