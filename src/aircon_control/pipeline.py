@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from .algorithms import add_algorithm_arguments, algorithm_from_args
-from .sources import VideoSource, PiCameraSource
+from .sources import VideoSource, PiCameraSource, WebcamSource
 from .louver import DEFAULT_CONFIG, load_builder
 from .scheduler import DEFAULT_SCHEDULER_CONFIG, SchedulerRecorder
 from .hardware_adapter import DEFAULT_PCA_CONFIG, HardwareAdapter
@@ -15,6 +15,7 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--video', type=Path)
     source.add_argument('--picamera', action='store_true')
+    source.add_argument('--camera', type=int, metavar='INDEX', help='Laptop/USB camera via OpenCV')
     parser.add_argument('--timestamps', type=Path)
     parser.add_argument('--seconds', type=float, default=30)
     add_algorithm_arguments(parser)
@@ -25,7 +26,8 @@ def main():
     parser.add_argument('--scheduler-config', type=Path, default=DEFAULT_SCHEDULER_CONFIG)
     parser.add_argument('--pca-config', type=Path, default=DEFAULT_PCA_CONFIG)
     args = parser.parse_args()
-    if args.seconds <= 0 or (args.picamera and args.timestamps):
+    live = args.picamera or args.camera is not None
+    if args.seconds <= 0 or (live and args.timestamps):
         parser.error('Invalid duration/timestamp arguments')
     builder = load_builder(args.louver_config)
     schedule_config = json.loads(args.scheduler_config.read_text())
@@ -41,15 +43,17 @@ def main():
     for name, config in [('louver', builder.config), ('scheduler', schedule_config), ('pca', pca_config)]:
         (args.output/f'{name}_config_used.json').write_text(json.dumps(config, indent=2))
     recorder = SchedulerRecorder(schedule_config, builder.config,
-                                  args.output/'scheduled_events.jsonl', live=args.picamera)
+                                  args.output/'scheduled_events.jsonl', live=live)
     source = None
     count, status, last_time = 0, 'failed', 0.
     try:
-        source = PiCameraSource(args.seconds) if args.picamera else VideoSource(args.video, args.timestamps)
+        source = (PiCameraSource(args.seconds) if args.picamera else
+                  WebcamSource(args.camera, args.seconds) if args.camera is not None else
+                  VideoSource(args.video, args.timestamps))
         with (args.output/'decisions.jsonl').open('w') as decisions, (args.output/'louver_commands.jsonl').open('w') as commands:
             for frame in source:
                 decision = algorithm.process(frame)
-                command = builder.build(decision, 'live_camera' if args.picamera else 'offline_replay')
+                command = builder.build(decision, 'live_camera' if live else 'offline_replay')
                 decisions.write(json.dumps(decision, allow_nan=False)+'\n')
                 commands.write(json.dumps(command, allow_nan=False)+'\n')
                 recorder.submit(command)

@@ -1,0 +1,14 @@
+{
+  "frame_width_us": 20000,
+  "min_pulse_us": 1000,
+  "max_pulse_us": 2000,
+  "max_simultaneous_moves": 2,
+  "calibration_verified": false,
+  "serial_port": null,
+  "baud": 115200,
+  "watchdog_ms": 1500,
+  "louvers": {
+    "L1": {"pin": 9, "points": null},
+    "L2": null, "L3": null, "L4": null, "L5": null, "L6": null
+  }
+}

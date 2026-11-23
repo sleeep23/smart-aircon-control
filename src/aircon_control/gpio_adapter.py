@@ -13,9 +13,16 @@ DEFAULT_GPIO_CONFIG = Path(__file__).with_name('gpio_config.json')
 
 
 def validate_gpio(config):
+    validate_servo_map(config, fields={'gpiochip'}, pin_field='bcm_pin', pin_range=(0, 27))
+    if config['gpiochip'] is not None and (type(config['gpiochip']) is not int or config['gpiochip'] < 0):
+        raise ValueError('Invalid gpiochip')
+
+
+def validate_servo_map(config, *, fields, pin_field, pin_range):
+    """Shared pulse/calibration/pin checks for direct-PWM backends (Pi GPIO, Arduino)."""
     if set(config) != {'frame_width_us', 'min_pulse_us', 'max_pulse_us',
-                       'max_simultaneous_moves', 'gpiochip', 'calibration_verified', 'louvers'}:
-        raise ValueError('Unexpected GPIO config fields')
+                       'max_simultaneous_moves', 'calibration_verified', 'louvers'} | set(fields):
+        raise ValueError('Unexpected servo output config fields')
     for key in ('frame_width_us', 'min_pulse_us', 'max_pulse_us'):
         if not number(config[key]):
             raise ValueError('Pulse settings must be finite numbers')
@@ -25,21 +32,19 @@ def validate_gpio(config):
         raise ValueError('Servo frame period must be 16-25 ms')
     if type(config['calibration_verified']) is not bool:
         raise ValueError('calibration_verified must be boolean')
-    if config['gpiochip'] is not None and (type(config['gpiochip']) is not int or config['gpiochip'] < 0):
-        raise ValueError('Invalid gpiochip')
     if type(config['max_simultaneous_moves']) is not int or not 1 <= config['max_simultaneous_moves'] <= 6:
         raise ValueError('Invalid simultaneous move limit')
     if not isinstance(config['louvers'], dict) or set(config['louvers']) != set(LOUVERS):
-        raise ValueError('Expected L1..L6 GPIO mappings')
+        raise ValueError('Expected L1..L6 output mappings')
     pins = set()
     for item in config['louvers'].values():
         if item is None:
             continue
-        if not isinstance(item, dict) or set(item) != {'bcm_pin', 'points'}:
-            raise ValueError('Expected bcm_pin and points')
-        pin = item['bcm_pin']
-        if type(pin) is not int or not 0 <= pin <= 27 or pin in pins:
-            raise ValueError('Invalid or duplicate BCM GPIO pin')
+        if not isinstance(item, dict) or set(item) != {pin_field, 'points'}:
+            raise ValueError(f'Expected {pin_field} and points')
+        pin = item[pin_field]
+        if type(pin) is not int or not pin_range[0] <= pin <= pin_range[1] or pin in pins:
+            raise ValueError(f'Invalid or duplicate {pin_field}')
         pins.add(pin)
         points = item['points']
         if points is None:
@@ -133,9 +138,15 @@ class GpioServoBackend:
 
 
 class GpioAdapter:
+    pin_field, backend_label = 'bcm_pin', 'gpio'
+
+    @staticmethod
+    def validate(config):
+        validate_gpio(config)
+
     def __init__(self, louver_config, gpio_config, *, backend=None):
         validate_config(louver_config)
-        validate_gpio(gpio_config)
+        self.validate(gpio_config)
         self.louver, self.config = copy.deepcopy(louver_config), copy.deepcopy(gpio_config)
         self.backend = backend
         if backend is not None and (gpio_config['louvers']['L1'] is None or any(
@@ -163,7 +174,7 @@ class GpioAdapter:
         kind = event.get('event')
         if kind not in ('move_batch', 'estimated_batch_complete', 'fan_stop_requested', 'fan_resume_candidate'):
             raise ValueError('Unknown scheduler event')
-        record = dict(event_sequence=seq, source_event=kind, adapter_backend='gpio',
+        record = dict(event_sequence=seq, source_event=kind, adapter_backend=self.backend_label,
             dry_run=self.backend is None, writes_performed=0, operations=[],
             missing_calibration=[], skipped_unmapped=[], channel_results=[], status='not_a_servo_write')
         if kind == 'move_batch':
@@ -195,7 +206,7 @@ class GpioAdapter:
                     dry_run=self.backend is None, writes_performed=0,
                     status='blocked_missing_calibration' if pulse is None else 'would_write'))
                 record['operations'].append(dict(louver=name, opening_deg=angle,
-                    bcm_pin=item['bcm_pin'], pulse_us=pulse,
+                    **{self.pin_field: item[self.pin_field]}, pulse_us=pulse,
                     duty_fraction=pulse/self.config['frame_width_us'] if pulse is not None else None))
             record['status'] = ('blocked_missing_calibration' if record['missing_calibration'] else
                                 'would_write' if record['operations'] else 'simulated_unmapped')
@@ -207,7 +218,7 @@ class GpioAdapter:
                     raise ValueError('GPIO hardware event not authorized, fresh, or calibrated')
                 try:
                     for op in record['operations']:
-                        self.backend.write(op['bcm_pin'], op['pulse_us'])
+                        self.backend.write(op[self.pin_field], op['pulse_us'])
                         record['writes_performed'] += 1
                         result = next(r for r in record['channel_results'] if r['louver'] == op['louver'])
                         result.update(status='written_no_position_feedback', writes_performed=1, dry_run=False)

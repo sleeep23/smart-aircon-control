@@ -11,25 +11,35 @@ from .scheduler import LouverScheduler
 from .log_storage import LogStore
 from .hardware_adapter import HardwareAdapter
 from .gpio_adapter import DEFAULT_GPIO_CONFIG, GpioAdapter, GpioServoBackend
+from .arduino_bridge import DEFAULT_ARDUINO_CONFIG, ArduinoAdapter, ArduinoSerialBackend
 
 
 class ManualController:
     def __init__(self, louver_config, scheduler_config, pca_config, log_dir, *,
-                 backend='pca9685', gpio_config=None, enable_hardware=False, bench_servo_only=False, log_policy=None):
+                 backend='pca9685', gpio_config=None, enable_hardware=False, bench_servo_only=False, log_policy=None,
+                 arduino_config=None, serial_port=None):
         self.builder = LouverCommandBuilder(louver_config)
         self.scheduler = LouverScheduler(scheduler_config, louver_config)
-        if backend not in ('pca9685', 'gpio'):
+        if backend not in ('pca9685', 'gpio', 'arduino'):
             raise ValueError('Unknown output backend')
-        if enable_hardware and (backend != 'gpio' or not bench_servo_only):
-            raise ValueError('Physical output currently supports explicit GPIO bench-servo mode only')
+        if enable_hardware and (backend not in ('gpio', 'arduino') or not bench_servo_only):
+            raise ValueError('Physical output currently supports explicit GPIO/Arduino bench-servo mode only')
         self.backend_name = backend
-        self.gpio_config = gpio_config or json.loads(DEFAULT_GPIO_CONFIG.read_text())
-        self.adapter = (GpioAdapter(louver_config, self.gpio_config) if backend == 'gpio'
-                        else HardwareAdapter(louver_config, pca_config))
+        self.serial_port = serial_port
+        # Direct-PWM output map (Pi GPIO or Arduino); same schema apart from the pin field.
+        if backend == 'arduino':
+            self.gpio_config = arduino_config or json.loads(DEFAULT_ARDUINO_CONFIG.read_text())
+            self.pin_field = 'pin'
+            self.adapter = ArduinoAdapter(louver_config, self.gpio_config)
+        else:
+            self.gpio_config = gpio_config or json.loads(DEFAULT_GPIO_CONFIG.read_text())
+            self.pin_field = 'bcm_pin'
+            self.adapter = (GpioAdapter(louver_config, self.gpio_config) if backend == 'gpio'
+                            else HardwareAdapter(louver_config, pca_config))
         if enable_hardware and (not self.gpio_config['calibration_verified'] or
                 self.gpio_config['louvers']['L1'] is None or
                 any(self.gpio_config['louvers'][name] is not None for name in LOUVERS[1:])):
-            raise ValueError('GPIO bench mode requires measured calibration and only L1 configured')
+            raise ValueError('Bench mode requires measured calibration and only L1 configured')
         self.enable_hardware = enable_hardware
         self.gpio_backend = None
         self.lock = threading.RLock()
@@ -49,8 +59,8 @@ class ManualController:
         try:
             for name, config in [('louver', louver_config), ('scheduler', scheduler_config), ('pca', pca_config)]:
                 self.logs.snapshot(f'{name}_config_used.json', config)
-            if backend == 'gpio':
-                self.logs.snapshot('gpio_config_used.json', self.gpio_config)
+            if backend in ('gpio', 'arduino'):
+                self.logs.snapshot(f'{backend}_config_used.json', self.gpio_config)
         except Exception:
             self.logs.close()
             raise
@@ -121,7 +131,9 @@ class ManualController:
 
     def start(self):
         if self.enable_hardware:
-            self.gpio_backend = GpioServoBackend(self.gpio_config, enable_hardware=True)
+            self.gpio_backend = (ArduinoSerialBackend(self.gpio_config, enable_hardware=True, port=self.serial_port)
+                                 if self.backend_name == 'arduino' else
+                                 GpioServoBackend(self.gpio_config, enable_hardware=True))
             self.adapter.backend = self.gpio_backend
         self.started = True
         self.thread.start()
@@ -149,13 +161,14 @@ class ManualController:
     def _louver_outputs(self):
         outputs = {}
         for name in LOUVERS:
-            item = self.gpio_config['louvers'][name] if self.backend_name == 'gpio' else None
+            item = self.gpio_config['louvers'][name] if self.backend_name in ('gpio', 'arduino') else None
             physical = self.gpio_backend is not None and name == 'L1'
             outputs[name] = dict(
                 output_mode='hardware' if physical else 'dry_run',
                 mapped=item is not None,
                 calibration_ready=bool(item and item['points'] and self.gpio_config['calibration_verified']),
-                bcm_pin=item['bcm_pin'] if item else None,
+                bcm_pin=item['bcm_pin'] if item and self.pin_field == 'bcm_pin' else None,
+                arduino_pin=item['pin'] if item and self.pin_field == 'pin' else None,
                 position_feedback=False,
                 status=('hardware_ready_no_feedback' if physical else
                         'blocked_missing_calibration' if item and not (item['points'] and self.gpio_config['calibration_verified']) else 'dry_run'),
