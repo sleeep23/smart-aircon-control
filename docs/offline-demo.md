@@ -79,3 +79,20 @@ python tools/eval_fisheye_tracks.py --decisions runs/demo/decisions.jsonl \
 - 처리 시간은 프레임당 약 19~24 ms로 두 방식이 비슷합니다(펼침 방식은 ROI를 끔).
 - 클립은 CEPDOF 원본 프레임 300장을 10 fps로 묶어 1080×1080으로 줄여 만들었습니다. 원본 fps는 확인하지 않았습니다. 재현 스크립트는 공개 데이터 저장소에 두고, 영상은 커밋하지 않습니다.
 - 더 개선하려면 어안 데이터로 학습한 검출기(예: RAPiD)를 쓰거나, CEPDOF/HABBOF 라벨로 미세조정하면 됩니다.
+
+### CEPDOF + 목표 기반 배분 (가상 열원·회피 구역)
+
+세 장면은 같은 교실이고 실제 열원은 없습니다. 장면 맥락에 맞게 열원과 회피 구역을 **가상으로 배치**했습니다.
+설정 파일: `docs/examples/objectives_cepdof_{lunch2,high_activity,edge_cases}.json`. 모두 펼침 검출을 쓰고, 냉방 27→24°C입니다.
+
+| 장면 | 가상 배치 | 회피 구역 루버 개방 (목표 없음 → 목표) | 관찰 |
+|---|---|---|---|
+| Edge_cases | 오른쪽 책상 옆 난방기, 위쪽 서류 (S3 제외) | L3 26.4 s → **0 s** | S3의 사람은 S4로 우회. 난방기 옆 사람 need 6.1~6.4 vs 다른 사람 3.2 |
+| High_activity | 오른쪽 통로 난방기, 서류 책상 (S3 제외) | L3 5.3 s → **0 s** | 난방기 쪽 L1 개방 6.7 s → 12.9 s |
+| Lunch2 (직풍) | 음식 보온기 +8K, 창가 축열 +4K, 음식 (S6 제외) | L6 0 s → 0 s | 보온기·창가 근처 사람 우선. L1 7.0 s → 12.3 s |
+| Lunch2 (간접) | 같음 | L6 0 s → 0 s | 사람 조준의 72%가 열원 차단(intercept). 음식 쪽 우회 157건 차단 |
+
+```bash
+aircon-demo --video Edge_cases_30s.mp4 --output runs/edge_obj --weights yolo26n.pt --classes person \
+    --fisheye-unwarp --objectives docs/examples/objectives_cepdof_edge_cases.json
+```

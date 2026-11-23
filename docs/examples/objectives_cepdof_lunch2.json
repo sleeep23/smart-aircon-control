@@ -1,0 +1,13 @@
+{
+  "mode": "cool",
+  "room_temp_c": 27,
+  "setpoint_c": 24,
+  "surplus_weight": 0.1,
+  "heat_sources": [
+    {"id": "food_warmer", "x": 0.45, "y": 0.69, "delta_t": 8, "radius": 0.12, "kind": "active"},
+    {"id": "window", "x": 0.84, "y": 0.20, "delta_t": 4, "radius": 0.10, "kind": "passive"}
+  ],
+  "avoid_zones": [
+    {"id": "food", "x": 0.62, "y": 0.69, "radius": 0.05}
+  ]
+}
