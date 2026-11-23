@@ -143,8 +143,12 @@ def main(argv=None):
                 canvas = np.hstack([image, panel])
                 if writer is None:
                     fps = source.fps if source.fps and source.fps < 120 else 10
-                    writer = cv2.VideoWriter(str(args.output/'demo.mp4'), cv2.VideoWriter_fourcc(*'mp4v'),
-                                             fps, (canvas.shape[1], canvas.shape[0]))
+                    # H.264 plays everywhere (browsers, slides); fall back to mp4v where unavailable.
+                    for codec in ('avc1', 'mp4v'):
+                        writer = cv2.VideoWriter(str(args.output/'demo.mp4'), cv2.VideoWriter_fourcc(*codec),
+                                                 fps, (canvas.shape[1], canvas.shape[0]))
+                        if writer.isOpened():
+                            break
                 writer.write(canvas)
                 sheet.append(canvas)
                 total_frames += 1
