@@ -62,6 +62,7 @@ ssh -N -T \
 - [최초 설정·코드 교체·로컬 영상 테스트](docs/setup.md)
 - [화면·로그·중복 실행 상세](docs/live-console.md)
 - [GPIO 단독 서보 시험과 보정](docs/gpio-bench.md)
+- [Arduino 연결: Pi 없이 노트북 + Arduino로 실행](docs/arduino.md) — `--camera`, `--backend arduino`
 - [YOLO26n 파인튜닝·최종 테스트·카메라 연결](docs/yolo26-cap.md)
 - [오프라인 데모: 영상 → 구역 선정 → 루버 (Pi 없이)](docs/offline-demo.md) — `aircon-demo`
 - [알고리즘 v2: 다인 추적·쾌적 기반 조준·지연 최적화](docs/algorithm-v2.md) — `--algorithm yolo26n_v2`, `aircon-eval`, `aircon-thermal`

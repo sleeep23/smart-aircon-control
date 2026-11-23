@@ -15,6 +15,7 @@ from .manual import ManualController
 from .log_storage import LogPolicy, MIB
 from .local_config import resolve_web_port
 from .gpio_adapter import DEFAULT_GPIO_CONFIG
+from .arduino_bridge import DEFAULT_ARDUINO_CONFIG
 from .instance_lock import single_instance
 from .algorithms import add_algorithm_arguments, algorithm_from_args
 
@@ -79,7 +80,7 @@ def make_server(controller, port=8080):
                 return
             if self.path == '/stream.mjpg':
                 if not hasattr(controller, 'wait_jpeg'):
-                    return self.reply(503, {'error': 'Start with --picamera or --video'})
+                    return self.reply(503, {'error': 'Start with --picamera, --camera or --video'})
                 self.connection.settimeout(3)
                 self.send_response(200)
                 self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
@@ -167,12 +168,15 @@ def _main():
     parser.add_argument('--louver-config', type=Path, default=DEFAULT_CONFIG)
     parser.add_argument('--scheduler-config', type=Path, default=DEFAULT_SCHEDULER_CONFIG)
     parser.add_argument('--pca-config', type=Path, default=DEFAULT_PCA_CONFIG)
-    parser.add_argument('--backend', choices=['pca9685', 'gpio'], default='pca9685')
+    parser.add_argument('--backend', choices=['pca9685', 'gpio', 'arduino'], default='pca9685')
     parser.add_argument('--gpio-config', type=Path, default=DEFAULT_GPIO_CONFIG)
+    parser.add_argument('--arduino-config', type=Path, default=DEFAULT_ARDUINO_CONFIG)
+    parser.add_argument('--serial-port', help='Arduino serial device, e.g. /dev/cu.usbmodem1101 or COM3')
     parser.add_argument('--enable-hardware', action='store_true')
     parser.add_argument('--bench-servo-only', action='store_true', help='Confirm a single detached servo, no fan/louver load')
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--picamera', action='store_true')
+    source.add_argument('--camera', type=int, metavar='INDEX', help='Laptop/USB camera via OpenCV (Pi-less)')
     source.add_argument('--video', type=Path, help='Paced replay for development; stops at EOF')
     add_algorithm_arguments(parser)
     parser.add_argument('--origin', type=float, nargs=2, default=(.5, .5))
@@ -185,25 +189,32 @@ def _main():
             max_sessions=args.log_max_sessions)
     except ValueError as exc:
         parser.error(str(exc))
-    vision = args.picamera or args.video is not None
+    vision = args.picamera or args.video is not None or args.camera is not None
     if vision and args.enable_hardware:
         parser.error('Camera integration is dry-run only; remove --enable-hardware')
     controller_class, extra = ManualController, {}
     if vision:
         from .live import LiveController
-        from .sources import PiCameraSource, VideoSource
+        from .sources import PiCameraSource, VideoSource, WebcamSource
         controller_class = LiveController
         try:
             algorithm = algorithm_from_args(args)
         except ValueError as exc:
             parser.error(str(exc))
-        extra = dict(source_factory=(lambda: PiCameraSource(None)) if args.picamera else (lambda: VideoSource(args.video)),
+        if args.picamera:
+            factory = lambda: PiCameraSource(None)  # noqa: E731
+        elif args.camera is not None:
+            factory = lambda: WebcamSource(args.camera)  # noqa: E731
+        else:
+            factory = lambda: VideoSource(args.video)  # noqa: E731
+        extra = dict(source_factory=factory,
                      algorithm=algorithm,
                      origin=tuple(args.origin), offset_deg=args.offset_deg)
     controller = controller_class(json.loads(args.louver_config.read_text()),
         json.loads(args.scheduler_config.read_text()), json.loads(args.pca_config.read_text()),
         args.log_dir or Path('runs')/datetime.now().strftime('manual_%Y%m%d_%H%M%S_%f'),
         backend=args.backend, gpio_config=json.loads(args.gpio_config.read_text()),
+        arduino_config=json.loads(args.arduino_config.read_text()), serial_port=args.serial_port,
         enable_hardware=args.enable_hardware, bench_servo_only=args.bench_servo_only, log_policy=log_policy, **extra)
     try:
         server = make_server(controller, args.port)
@@ -212,7 +223,7 @@ def _main():
         raise
     try:
         controller.start()
-        mode = 'GPIO BENCH OUTPUT ENABLED' if args.enable_hardware else 'DRY RUN'
+        mode = f'{args.backend.upper()} BENCH OUTPUT ENABLED' if args.enable_hardware else 'DRY RUN'
         print(f'Louver console: http://127.0.0.1:{server.server_port} ({mode})', flush=True)
         server.serve_forever()
     except KeyboardInterrupt:

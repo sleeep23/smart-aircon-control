@@ -91,3 +91,31 @@ class PiCameraSource:
     def close(self):
         self.camera.stop()
         self.camera.close()
+
+
+class WebcamSource:
+    """USB/laptop camera through OpenCV (Pi-less live runs); time = monotonic since first frame."""
+    def __init__(self, index=0, seconds=None, width=1280, height=720, fps=15):
+        import cv2
+        self.seconds = seconds
+        self.capture = cv2.VideoCapture(index)
+        if not self.capture.isOpened():
+            raise ValueError(f'Cannot open camera {index}')
+        self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        self.capture.set(cv2.CAP_PROP_FPS, fps)
+        self.capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # latest frame, not a backlog
+
+    def __iter__(self):
+        start, first, index = time.monotonic(), None, 0
+        while self.seconds is None or time.monotonic()-start < self.seconds:
+            ok, image = self.capture.read()
+            now = time.monotonic()
+            if not ok:
+                raise ValueError('Camera read failed')
+            first = now if first is None else first
+            yield Frame(index, now-first, image)
+            index += 1
+
+    def close(self):
+        self.capture.release()
