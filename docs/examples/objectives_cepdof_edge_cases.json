@@ -1,0 +1,12 @@
+{
+  "mode": "cool",
+  "room_temp_c": 27,
+  "setpoint_c": 24,
+  "surplus_weight": 0.1,
+  "heat_sources": [
+    {"id": "heater", "x": 0.88, "y": 0.32, "delta_t": 8, "radius": 0.12, "kind": "active"}
+  ],
+  "avoid_zones": [
+    {"id": "papers", "x": 0.42, "y": 0.15, "radius": 0.05}
+  ]
+}
