@@ -58,6 +58,8 @@ def add_algorithm_arguments(parser):
     v2.add_argument('--floor-calibration', type=Path, help='Image->floor homography JSON')
     v2.add_argument('--focal-px', type=float, help='Enable bbox-size range estimate')
     v2.add_argument('--object-size-m', type=float, default=.03)
+    v2.add_argument('--fisheye-unwarp', action='store_true',
+                    help='Overhead fisheye: detect on a polar-unwarped panorama (upright people)')
     v2.add_argument('--objectives', type=Path,
                     help='Objective JSON: heat sources, avoid zones, cool/heat mode (docs/algorithm-v2.md)')
     v2.add_argument('--comfort', type=float, nargs=2, metavar=('TEMP_C', 'RH'),
@@ -75,6 +77,7 @@ def algorithm_from_args(args):
                       focal_px=args.focal_px, object_size_m=args.object_size_m,
                       comfort=tuple(args.comfort) if args.comfort else None, objectives=args.objectives)
         if args.algorithm == 'yolo26n_v2':
+            kwargs.update(fisheye_unwarp=args.fisheye_unwarp)
             kwargs.update(weights=args.weights or DEFAULT_WEIGHTS, class_names=tuple(args.classes),
                           confidence=args.confidence, imgsz=args.imgsz, device=args.device)
         elif args.weights is not None:

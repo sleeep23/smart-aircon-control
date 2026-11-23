@@ -80,6 +80,51 @@ class HsvDetector:
         return self.inner.detect(image)
 
 
+class FisheyeUnwarpDetector:
+    """Overhead fisheye -> panorama (x = azimuth, up = outward) -> detector -> back to fisheye.
+
+    Pre-trained person detectors expect upright people; in an overhead fisheye they
+    lie radially (head outward). Polar unwarping stands them up. Azimuth is exact,
+    which is all the sector policy needs; the box is re-centred on the fisheye.
+    """
+
+    def __init__(self, inner, *, angle_px=2048, radius_fraction=.5, wrap=.08, imgsz=1024):
+        self.inner, self.angle_px, self.radius_fraction, self.wrap = inner, angle_px, radius_fraction, wrap
+        self.imgsz = imgsz
+        self.metadata = dict(detector='fisheye_unwarp', inner=getattr(inner, 'metadata', None),
+                             angle_px=angle_px, imgsz=imgsz)
+
+    def detect(self, image, imgsz=None):
+        import cv2
+        import numpy as np
+        height, width = image.shape[:2]
+        cx, cy = width/2, height/2
+        max_r = min(width, height)*self.radius_fraction
+        radial_px = int(max_r)
+        polar = cv2.warpPolar(image, (radial_px, self.angle_px), (cx, cy), max_r, cv2.WARP_POLAR_LINEAR)
+        pano = cv2.rotate(polar, cv2.ROTATE_90_COUNTERCLOCKWISE)  # rows: outer radius at top; cols: angle
+        pad = int(self.angle_px*self.wrap)
+        pano = np.hstack([pano[:, -pad:], pano, pano[:, :pad]])  # avoid cutting people at 0/360 deg
+        found = []
+        for det in self.inner.detect(pano, imgsz or self.imgsz):
+            xp, yp = det.center
+            angle = ((xp-pad)/self.angle_px)*2*math.pi
+            radius = radial_px-1-yp
+            if radius <= 0:
+                continue
+            x, y = cx+radius*math.cos(angle), cy+radius*math.sin(angle)
+            # Box side ~ apparent person length along the radius.
+            side = max(8., min(det.bbox[3], det.bbox[2]*1.))
+            found.append((angle, Detection((x, y), (x-side/2, y-side/2, side, side), side*side, det.score)))
+        # Wrap padding duplicates people near 0/360 deg: keep the best of near-identical azimuths.
+        found.sort(key=lambda item: -item[1].score)
+        kept = []
+        for angle, det in found:
+            if all(math.dist(det.center, k.center) > .5*max(det.bbox[2], 20) for k in kept):
+                kept.append(det)
+        return kept
+
+
 def _offset(detections, dx, dy):
     return [Detection((d.center[0]+dx, d.center[1]+dy), (d.bbox[0]+dx, d.bbox[1]+dy, d.bbox[2], d.bbox[3]),
                       d.area, d.score) for d in detections]
@@ -134,7 +179,7 @@ def build_multi_algorithm(kind='yolo26n_v2', *, origin=(.5, .5), offset_deg=0, w
                           class_names=('coke_cap',), confidence=.25, imgsz=640, device='cpu',
                           strategy='direct', max_active_sectors=2, lead_s=.8, roi=True,
                           roi_imgsz=320, floor_calibration=None, focal_px=None, object_size_m=.03,
-                          comfort=None, throw=None, objectives=None):
+                          comfort=None, throw=None, objectives=None, fisheye_unwarp=False):
     from .geometry import FloorHomographyGeometry, ImagePolarGeometry
     from .depth import BBoxSizeRange
     from .comfort import ComfortState
@@ -142,6 +187,8 @@ def build_multi_algorithm(kind='yolo26n_v2', *, origin=(.5, .5), offset_deg=0, w
         from .algorithms import DEFAULT_WEIGHTS
         detector = YoloDetector(weights or DEFAULT_WEIGHTS, class_names=class_names, confidence=confidence,
                                 imgsz=imgsz, device=device)
+        if fisheye_unwarp:
+            detector, roi = FisheyeUnwarpDetector(detector, imgsz=max(imgsz, 1024)), False
     elif kind == 'red_cap_v2':
         detector, roi = HsvDetector(), False
     else:

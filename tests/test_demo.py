@@ -41,3 +41,18 @@ class DemoRendererTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FisheyeUnwarpTests(unittest.TestCase):
+    def test_unwarped_detection_maps_back_to_fisheye_position(self):
+        import math
+        from aircon_control.multi_algorithm import FisheyeUnwarpDetector, HsvDetector
+        detector = FisheyeUnwarpDetector(HsvDetector())
+        for angle_deg in (40, 200, 359):
+            image = np.full((800, 800, 3), 255, np.uint8)
+            a = math.radians(angle_deg)
+            x, y = 400+250*math.cos(a), 400-250*math.sin(a)
+            cv2.circle(image, (round(x), round(y)), 14, (0, 0, 255), -1)
+            found = detector.detect(image)
+            self.assertEqual(len(found), 1, angle_deg)  # wrap padding must not duplicate
+            self.assertLess(math.dist(found[0].center, (x, y)), 6, angle_deg)
