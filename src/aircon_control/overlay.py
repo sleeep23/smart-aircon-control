@@ -5,6 +5,7 @@ import math
 def annotate(image, decision, origin=(.5, .5), offset_deg=0.):
     """Draw sectors, tracks, ROI, heat sources and avoid zones on a BGR frame (in place)."""
     import cv2
+    import numpy as np
     height, width = image.shape[:2]
     center = (round(width*origin[0]), round(height*origin[1]))
     radius = math.hypot(width, height)
@@ -33,16 +34,31 @@ def annotate(image, decision, origin=(.5, .5), offset_deg=0.):
         cv2.putText(image, f"#{target['track_id']} {target.get('aim') or ''} {target.get('aim_sector') or ''}",
                     (x, max(15, y-6)), cv2.FONT_HERSHEY_SIMPLEX, .5, colour, 1)
     objective = decision.get('objective') or {}
+    diagonal = math.hypot(width, height)
+    # Excluded sectors (avoid zones) tinted red, heat influence as translucent discs.
+    layer = image.copy()
+    for name in objective.get('excluded_sectors', []):
+        i = int(name[1:])-1
+        a1, a2 = math.radians(offset_deg+i*60-30), math.radians(offset_deg+i*60+30)
+        points = [center]+[(round(center[0]+radius*math.cos(a1+(a2-a1)*k/12)),
+                            round(center[1]-radius*math.sin(a1+(a2-a1)*k/12))) for k in range(13)]
+        cv2.fillPoly(layer, [np.array(points, np.int32)], (40, 40, 200))
     for source in objective.get('heat_sources', []):
         point = (round(source['x']*width), round(source['y']*height))
-        cv2.circle(image, point, 14, (40, 90, 230), 2)
-        cv2.putText(image, f"{source['id']} +{source['delta_t']:.0f}K", (point[0]+16, point[1]),
-                    cv2.FONT_HERSHEY_SIMPLEX, .45, (40, 90, 230), 1)
+        reach_px = round(source.get('radius', .05)*diagonal) if objective.get('geometry_unit', 'diag') == 'diag' else 40
+        colour = (30, 120, 250) if source['kind'] == 'active' else (60, 180, 230)
+        cv2.circle(layer, point, reach_px, colour, -1)
+    cv2.addWeighted(layer, .25, image, .75, 0, image)
+    for source in objective.get('heat_sources', []):
+        point = (round(source['x']*width), round(source['y']*height))
+        cv2.circle(image, point, 10, (30, 120, 250), -1)
+        cv2.putText(image, f"{source['id']} +{source['delta_t']:.0f}K", (point[0]+14, point[1]+5),
+                    cv2.FONT_HERSHEY_SIMPLEX, .7, (20, 90, 230), 2, cv2.LINE_AA)
     for zone in objective.get('avoid_zones', []):
         point = (round(zone['x']*width), round(zone['y']*height))
-        cv2.drawMarker(image, point, (60, 60, 220), cv2.MARKER_TILTED_CROSS, 22, 2)
-        cv2.putText(image, f"avoid {zone['id']}", (point[0]+14, point[1]),
-                    cv2.FONT_HERSHEY_SIMPLEX, .45, (60, 60, 220), 1)
+        cv2.drawMarker(image, point, (40, 40, 220), cv2.MARKER_TILTED_CROSS, 30, 3)
+        cv2.putText(image, f"avoid {zone['id']}", (point[0]+16, point[1]+5),
+                    cv2.FONT_HERSHEY_SIMPLEX, .7, (40, 40, 220), 2, cv2.LINE_AA)
     roi = decision.get('roi_xyxy')
     if roi:
         cv2.rectangle(image, tuple(roi[:2]), tuple(roi[2:]), (255, 160, 0), 1)
