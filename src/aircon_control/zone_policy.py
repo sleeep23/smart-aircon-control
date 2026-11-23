@@ -231,8 +231,9 @@ class ZonePolicyV2:
                 mode=objectives.mode, excluded_sectors=[sector_name(x) for x in sorted(excluded)],
                 sector_scores={sector_name(k): round(v[0], 3) for k, v in sorted(demands.items())},
                 surplus_used=surplus_used,
-                heat_sources=[dict(id=h.id, x=h.x, y=h.y, delta_t=h.delta_t, kind=h.kind) for h in objectives.heat_sources],
-                avoid_zones=[dict(id=z.id, x=z.x, y=z.y) for z in objectives.avoid_zones])
+                heat_sources=[dict(id=h.id, x=h.x, y=h.y, delta_t=h.delta_t, kind=h.kind, radius=h.radius)
+                              for h in objectives.heat_sources],
+                avoid_zones=[dict(id=z.id, x=z.x, y=z.y, radius=z.radius) for z in objectives.avoid_zones])
         return decision
 
     def _intercept_sector(self, entry, source, size, excluded):
