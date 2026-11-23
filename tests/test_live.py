@@ -104,9 +104,10 @@ class LiveTests(unittest.TestCase):
         self.controller.decision = dict(status='tracking', selected_sector='S2', raw_center_px=[100, 50])
         self.controller.observed_at = 10
         self.assertEqual(self.controller._command(10.1)['target_louver'], 'L2')
-        self.assertEqual(self.controller._command(11)['mode'], 'idle')
+        self.assertEqual(self.controller._command(11.19)['target_louver'], 'L2')
+        self.assertEqual(self.controller._command(11.21)['mode'], 'idle')
         self.controller.set_mode('manual')
-        self.assertEqual(self.controller._command(11)['mode'], 'idle')
+        self.assertEqual(self.controller._command(11.21)['mode'], 'idle')
         self.assertIsNone(self.controller.target)
         with self.assertRaises(ValueError):
             self.controller.set_mode('invalid')
@@ -117,6 +118,30 @@ class LiveTests(unittest.TestCase):
                 LiveController(*self.configs, Path(self.temp.name)/'other', source_factory=lambda: self.source,
                     algorithm=RedCapAlgorithm(), enable_hardware=True)
             backend.assert_not_called()
+
+    def test_recent_preview_does_not_revalidate_a_slow_control_observation(self):
+        self.controller.set_mode('auto')
+        self.controller.camera_status = 'running'
+        self.controller.observed_at = 0.
+        self.controller.preview_updated_at = 1.2
+        self.controller.decision = dict(status='tracking', selected_sector='S3', raw_center_px=[100, 50])
+        with patch('aircon_control.live.time.monotonic', return_value=1.3):
+            vision = self.controller.state()['vision']
+        self.assertFalse(vision['preview_stale'])
+        self.assertTrue(vision['stale'])
+        self.assertEqual(self.controller._command(1.3)['mode'], 'idle')
+
+    def test_yolo_latency_is_accepted_until_1200_ms_and_loss_still_idles(self):
+        self.controller.set_mode('auto')
+        self.controller.camera_status = 'running'
+        self.controller.observed_at = 0.
+        self.controller.preview_updated_at = .5
+        self.controller.decision = dict(status='tracking', selected_sector='S3', raw_center_px=[100, 50])
+        self.assertEqual(self.controller._command(.564)['target_louver'], 'L3')
+        self.assertEqual(self.controller._command(1.199)['target_louver'], 'L3')
+        self.assertEqual(self.controller._command(1.2)['mode'], 'idle')
+        self.controller.decision = dict(status='target_lost', selected_sector='S3', raw_center_px=[100, 50])
+        self.assertEqual(self.controller._command(.7)['mode'], 'idle')
 
     def test_source_failure_keeps_manual_available_and_auto_idle(self):
         def broken():

@@ -1,5 +1,15 @@
 # 인터페이스와 교체 지점
 
+## YOLO26n 검출과 학습
+
+기본 알고리즘은 `yolo26n`이다. `yolo_algorithm.YoloCapAlgorithm`이 학습된 `coke_cap` 박스를
+공통 Detection으로 변환하고 기존 SectorPolicy를 사용한다. 이 경로에서는 HSV 검출을 실행하지 않는다.
+모델의 클래스·가중치 존재를 시작 시 검증하며 누락 시 색상 검출로 대체하지 않는다.
+`--algorithm red_cap`은 기존 색상 검출 비교용이다.
+YOLO 결과에는 `heuristic_score` 대신 `detection_confidence`와 `inference_ms`가 포함된다.
+`training.py`는 6/2/2 영상 단위 데이터 검증, train/val 파인튜닝, 별도 test 평가를 제공한다.
+자세한 실행 절차는 [YOLO26n 안내](yolo26-cap.md)를 참고한다.
+
 ## 입력
 
 `sources.Frame(index: int, time_s: float, image: BGR ndarray)`를 사용한다. time_s는 첫 관측 이후 초이며 단조 증가해야 한다. 녹화 입력은 Pi의 호스트 읽기 완료 시각을 재생하고, 없을 때만 명목 FPS로 대체한다. 이 시각은 카메라 노출 시각과 다를 수 있다. 카메라 입력 API는 `sources.py`에 격리했다.
@@ -33,7 +43,7 @@ class MyAlgorithm:
 
 ## 스케줄러·출력
 
-최신 목표만 저장하며 초기 위치는 unknown이다. 기본 최대 2채널·1초 배치, 2° 데드밴드. TTL은 명령 수신 시점 기준 500ms다. 실시간 입력은 독립 타이머를 사용한다. 1초는 0.12초/60°·서보 최대 120°·부하 여유 3배·정착250ms·통신30ms의 초기 가정이며 물리 최악 시간 보장이 아니다.
+최신 목표만 저장하며 초기 위치는 unknown이다. 기본 최대 2채널·1초 배치, 2° 데드밴드. TTL은 명령 수신 시점 기준 1200ms다. 카메라 관측도 촬영 시점 기준 1200ms 이내의 결과를 제어에 사용한다. 실시간 입력은 독립 타이머를 사용한다. 1초는 0.12초/60°·서보 최대 120°·부하 여유 3배·정착250ms·통신30ms의 초기 가정이며 물리 최악 시간 보장이 아니다.
 
 HardwareAdapter는 `move_batch.moves`만 해석한다. 다른 이벤트는 실제 이동 확인으로 해석하지 않는다. PCA9685 경로의 진입점은 dry-run이다. GPIO 직접 연결은 별도 GpioAdapter와 gpio_config를 사용하며 미연결 루버를 명시적으로 건너뛴다. 기본 dry-run을 유지하고, 별도의 단일 서보 bench 모드만 명시적 활성화를 지원한다. 팬·루버 부하가 연결된 자동 운전은 지원하지 않는다.
 

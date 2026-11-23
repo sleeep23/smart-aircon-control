@@ -10,7 +10,7 @@
   "idle_deg": [0, 0, 0, 0, 0, 0],
   "min_deg": [0, 0, 0, 0, 0, 0],
   "max_deg": [75, 75, 75, 75, 75, 75],
-  "valid_for_ms": 500,
+  "valid_for_ms": 1200,
   "servo_calibration": {
     "L1": null, "L2": null, "L3": null,
     "L4": null, "L5": null, "L6": null

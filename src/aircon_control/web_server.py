@@ -16,6 +16,7 @@ from .log_storage import LogPolicy, MIB
 from .local_config import resolve_web_port
 from .gpio_adapter import DEFAULT_GPIO_CONFIG
 from .instance_lock import single_instance
+from .algorithms import add_algorithm_arguments, algorithm_from_args
 
 
 WEB = Path(__file__).with_name('web')
@@ -173,7 +174,7 @@ def _main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--picamera', action='store_true')
     source.add_argument('--video', type=Path, help='Paced replay for development; stops at EOF')
-    parser.add_argument('--algorithm', default='red_cap')
+    add_algorithm_arguments(parser)
     parser.add_argument('--origin', type=float, nargs=2, default=(.5, .5))
     parser.add_argument('--offset-deg', type=float, default=0)
     args = parser.parse_args()
@@ -191,10 +192,13 @@ def _main():
     if vision:
         from .live import LiveController
         from .sources import PiCameraSource, VideoSource
-        from .algorithms import load_algorithm
         controller_class = LiveController
+        try:
+            algorithm = algorithm_from_args(args)
+        except ValueError as exc:
+            parser.error(str(exc))
         extra = dict(source_factory=(lambda: PiCameraSource(None)) if args.picamera else (lambda: VideoSource(args.video)),
-                     algorithm=load_algorithm(args.algorithm, origin=tuple(args.origin), offset_deg=args.offset_deg),
+                     algorithm=algorithm,
                      origin=tuple(args.origin), offset_deg=args.offset_deg)
     controller = controller_class(json.loads(args.louver_config.read_text()),
         json.loads(args.scheduler_config.read_text()), json.loads(args.pca_config.read_text()),

@@ -1,4 +1,4 @@
-"""Red-cap detector and time-based image-sector policy; no actuator output."""
+"""Shared image-sector policy and legacy colour detector; no actuator output."""
 from dataclasses import dataclass
 import math
 
@@ -9,9 +9,9 @@ import numpy as np
 @dataclass
 class Detection:
     center: tuple[float, float]
-    bbox: tuple[int, int, int, int]
+    bbox: tuple[float, float, float, float]
     area: float
-    score: float  # Shape/colour heuristic, not a calibrated probability.
+    score: float  # Detector-specific ranking score, not a calibrated probability.
 
 
 class RedCapDetector:

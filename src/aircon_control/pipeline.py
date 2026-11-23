@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from .algorithms import load_algorithm
+from .algorithms import add_algorithm_arguments, algorithm_from_args
 from .sources import VideoSource, PiCameraSource
 from .louver import DEFAULT_CONFIG, load_builder
 from .scheduler import DEFAULT_SCHEDULER_CONFIG, SchedulerRecorder
@@ -17,7 +17,7 @@ def main():
     source.add_argument('--picamera', action='store_true')
     parser.add_argument('--timestamps', type=Path)
     parser.add_argument('--seconds', type=float, default=30)
-    parser.add_argument('--algorithm', default='red_cap')
+    add_algorithm_arguments(parser)
     parser.add_argument('--origin', type=float, nargs=2, default=(.5, .5))
     parser.add_argument('--offset-deg', type=float, default=0)
     parser.add_argument('--output', type=Path, required=True)
@@ -31,8 +31,13 @@ def main():
     schedule_config = json.loads(args.scheduler_config.read_text())
     pca_config = json.loads(args.pca_config.read_text())
     adapter = HardwareAdapter(builder.config, pca_config)
-    algorithm = load_algorithm(args.algorithm, origin=tuple(args.origin), offset_deg=args.offset_deg)
+    try:
+        algorithm = algorithm_from_args(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     args.output.mkdir(parents=True, exist_ok=False)
+    (args.output/'vision_config_used.json').write_text(
+        json.dumps(getattr(algorithm, 'metadata', dict(algorithm=args.algorithm)), indent=2), encoding='utf-8')
     for name, config in [('louver', builder.config), ('scheduler', schedule_config), ('pca', pca_config)]:
         (args.output/f'{name}_config_used.json').write_text(json.dumps(config, indent=2))
     recorder = SchedulerRecorder(schedule_config, builder.config,

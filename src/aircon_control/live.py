@@ -6,6 +6,7 @@ import time
 
 from .manual import ManualController
 from .louver import LouverCommandBuilder
+from .vision_freshness import freshness_state
 
 
 class LiveController(ManualController):
@@ -20,6 +21,7 @@ class LiveController(ManualController):
         self.computed_command = None
         self.decision = None
         self.observed_at = None
+        self.preview_updated_at = None
         self.requested = None
         self.camera_status = 'starting'
         self.camera_error = None
@@ -34,7 +36,8 @@ class LiveController(ManualController):
         self.vision_thread = threading.Thread(target=self._vision, daemon=True)
         self.logs.snapshot('vision_config_used.json',
             dict(origin=list(origin), offset_deg=offset_deg,
-                 algorithm=type(algorithm).__module__+':'+type(algorithm).__name__))
+                 algorithm=type(algorithm).__module__+':'+type(algorithm).__name__,
+                 detector_config=getattr(algorithm, 'metadata', None)))
 
     def start(self):
         super().start()
@@ -115,6 +118,7 @@ class LiveController(ManualController):
                 now = time.monotonic()
                 with self.lock:
                     self.decision, self.observed_at = decision, captured
+                    self.preview_updated_at = now
                     self.computed_command = self.preview_builder.build(decision, 'live_camera')
                     if self.camera_status not in ('ended', 'error'):
                         self.camera_status = 'running'
@@ -148,6 +152,10 @@ class LiveController(ManualController):
         if box:
             x, y, w, h = map(round, box)
             cv2.rectangle(image, (x, y), (x+w, y+h), (80, 240, 80), 2)
+            confidence = decision.get('detection_confidence')
+            if confidence is not None:
+                cv2.putText(image, f'coke_cap {confidence:.2f}', (x, max(15, y-6)),
+                            cv2.FONT_HERSHEY_SIMPLEX, .5, (80, 240, 80), 1)
         cv2.circle(image, center, 5, (255, 255, 255), -1)
         cv2.putText(image, f"DRY RUN | {decision.get('status')} | {decision.get('selected_sector') or '-'}",
                     (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .6, (80, 240, 80), 2)
@@ -161,11 +169,12 @@ class LiveController(ManualController):
     def state(self):
         with self.lock:
             result = super().state()
-            age = None if self.observed_at is None else max(0, time.monotonic()-self.observed_at)
+            freshness = freshness_state(time.monotonic(), observed_at=self.observed_at,
+                preview_updated_at=self.preview_updated_at, camera_status=self.camera_status,
+                valid_for_ms=self.builder.config['valid_for_ms'])
             result.update(control_mode=self.control_mode, requested_command=copy.deepcopy(self.requested),
                 vision=dict(status=self.camera_status, error=self.camera_error,
-                    decision=copy.deepcopy(self.decision), computed_command=copy.deepcopy(self.computed_command), frame_age_s=age,
-                    stale=age is None or age >= self.builder.config['valid_for_ms']/1000 or self.camera_status != 'running',
+                    decision=copy.deepcopy(self.decision), computed_command=copy.deepcopy(self.computed_command), **freshness,
                     processed_frames=self.processed, processing_fps=self.processing_fps))
             return result
 

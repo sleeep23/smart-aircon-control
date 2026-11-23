@@ -65,13 +65,27 @@ class SchedulerTests(unittest.TestCase):
         self.initialize()
         self.scheduler.submit(self.command('S1'), 3.)
         self.scheduler.tick(3.)
-        self.scheduler.submit(self.command('S2'), 3.1)
+        pending = self.command('S2')
+        pending['valid_for_ms'] = 500  # Exercise a short explicit TTL independently of the default.
+        self.scheduler.submit(pending, 3.1)
         events = self.scheduler.tick(3.7)
         # Fan stop was already required by the active batch: do not resend it.
         self.assertTrue(self.scheduler.fan_stop)
         self.assertFalse(any(e['event'] == 'move_batch' for e in events))
         events = self.scheduler.tick(4.)
         batch = next(e for e in events if e['event'] == 'move_batch')
+        self.assertEqual(batch['target_louver_deg'], [0]*6)
+        self.assertEqual(batch['reason'], 'command_expired')
+
+    def test_default_target_survives_half_a_second_but_expires_after_1200_ms(self):
+        self.initialize()
+        self.scheduler.submit(self.command('S1'), 3.)
+        self.scheduler.tick(3.)
+        self.scheduler.tick(4.05)  # Allow the existing one-second movement/settling interval to finish.
+        self.assertEqual(self.scheduler.pose[0], 60)
+        self.assertFalse(self.scheduler.fan_stop)
+        events = self.scheduler.tick(4.21)
+        batch = next(event for event in events if event['event'] == 'move_batch')
         self.assertEqual(batch['target_louver_deg'], [0]*6)
         self.assertEqual(batch['reason'], 'command_expired')
 

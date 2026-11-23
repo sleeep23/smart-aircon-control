@@ -11,6 +11,10 @@ runs/
 *.avi
 *.mp4
 *.npz
+*.pt
+*.onnx
+*.engine
+*.tflite
 *.tar.gz
 
 frontend/node_modules/
