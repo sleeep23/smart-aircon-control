@@ -98,6 +98,7 @@ class MultiTargetAlgorithm:
         self.metadata = dict(algorithm=name, detector=getattr(detector, 'metadata', None),
                              policy=type(self.policy).__name__, strategy=self.policy.strategy,
                              geometry=self.policy.geometry.name,
+                             objectives=self.policy.objectives.describe() if getattr(self.policy, 'objectives', None) else None,
                              range_provider=getattr(range_provider, 'name', None), roi=roi is not None)
 
     def process(self, frame):
@@ -133,7 +134,7 @@ def build_multi_algorithm(kind='yolo26n_v2', *, origin=(.5, .5), offset_deg=0, w
                           class_names=('coke_cap',), confidence=.25, imgsz=640, device='cpu',
                           strategy='direct', max_active_sectors=2, lead_s=.8, roi=True,
                           roi_imgsz=320, floor_calibration=None, focal_px=None, object_size_m=.03,
-                          comfort=None, throw=None):
+                          comfort=None, throw=None, objectives=None):
     from .geometry import FloorHomographyGeometry, ImagePolarGeometry
     from .depth import BBoxSizeRange
     from .comfort import ComfortState
@@ -147,8 +148,11 @@ def build_multi_algorithm(kind='yolo26n_v2', *, origin=(.5, .5), offset_deg=0, w
         raise ValueError(f'Unknown multi-target algorithm {kind}')
     geometry = (FloorHomographyGeometry.load(floor_calibration) if floor_calibration
                 else ImagePolarGeometry(origin, offset_deg))
+    from .objectives import ObjectiveModel
+    if objectives is not None and not isinstance(objectives, ObjectiveModel):
+        objectives = ObjectiveModel.load(objectives)
     policy = ZonePolicyV2(geometry, strategy=strategy, max_active_sectors=max_active_sectors,
-                          lead_s=lead_s, throw=throw)
+                          lead_s=lead_s, throw=throw, objectives=objectives)
     range_provider = BBoxSizeRange(focal_px=focal_px, object_size_m=object_size_m) if focal_px else None
     comfort_source = None
     if comfort is not None:

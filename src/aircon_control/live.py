@@ -163,6 +163,17 @@ class LiveController(ManualController):
             cv2.rectangle(image, (x, y), (x+w, y+h), colour, 2)
             cv2.putText(image, f"#{target['track_id']} {target.get('aim') or ''} {target.get('aim_sector') or ''}",
                         (x, max(15, y-6)), cv2.FONT_HERSHEY_SIMPLEX, .5, colour, 1)
+        objective = decision.get('objective') or {}
+        for source in objective.get('heat_sources', []):
+            point = (round(source['x']*width), round(source['y']*height))
+            cv2.circle(image, point, 14, (40, 90, 230), 2)
+            cv2.putText(image, f"{source['id']} +{source['delta_t']:.0f}K", (point[0]+16, point[1]),
+                        cv2.FONT_HERSHEY_SIMPLEX, .45, (40, 90, 230), 1)
+        for zone in objective.get('avoid_zones', []):
+            point = (round(zone['x']*width), round(zone['y']*height))
+            cv2.drawMarker(image, point, (60, 60, 220), cv2.MARKER_TILTED_CROSS, 22, 2)
+            cv2.putText(image, f"avoid {zone['id']}", (point[0]+14, point[1]),
+                        cv2.FONT_HERSHEY_SIMPLEX, .45, (60, 60, 220), 1)
         roi = decision.get('roi_xyxy')
         if roi:
             cv2.rectangle(image, tuple(roi[:2]), tuple(roi[2:]), (255, 160, 0), 1)

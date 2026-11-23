@@ -17,6 +17,9 @@ What v2 adds over ``core.SectorPolicy`` (see docs/algorithm-v2.md):
    can usefully feed (opening many outlets lowers each jet's velocity)
 6. latency lead: aim at the position predicted ``lead_s`` ahead (moving targets only)
 7. centre dead-zone becomes a diffuse pattern instead of "do nothing"
+8. optional ``objectives.ObjectiveModel``: people weighted by thermal *need*
+   (raised by nearby heat sources), avoid zones never opened, indirect aim that
+   intercepts a heat plume, passive loads only on spare louvers
 """
 import math
 
@@ -68,7 +71,7 @@ class ZonePolicyV2:
                  hysteresis_deg=8., blend_deg=10., deadzone=.03, max_active_sectors=2,
                  share_period_s=4., open_deg=60., throw=None, indirect_offset_deg=WIDTH,
                  diffuse_deg=30., lead_s=0., lead_min_speed=.06, min_deg=0., max_deg=75., comfort=None,
-                 exposure=None):
+                 exposure=None, objectives=None):
         if strategy not in STRATEGIES:
             raise ValueError(f'strategy must be one of {STRATEGIES}')
         if not 0 <= hysteresis_deg < WIDTH/2 or not 0 <= blend_deg < WIDTH/2:
@@ -85,6 +88,7 @@ class ZonePolicyV2:
         self.lead_min_speed = lead_min_speed  # diagonal fractions per second
         self.comfort = comfort
         self.exposure = exposure or ExposureGovernor()
+        self.objectives = objectives
         self.latches = {}
         self.indirect_side = {}  # track_id -> +1/-1, sticky to avoid left/right flapping
         self.active, self.active_since, self.last_served = (), None, {}
@@ -138,10 +142,14 @@ class ZonePolicyV2:
                 entry['sector'] = latch.selected
             located.append(entry)
         occupied = {e['sector'] for e in located if e['sector'] is not None}
+        objectives = self.objectives
+        excluded = objectives.excluded_sectors(self.geometry, size) if objectives else set()
 
         demands = {}  # sector -> [weight, weighted_deg_sum]
 
         def demand(sector, weight, deg):
+            if sector is None or sector in excluded or weight <= 0:
+                return
             item = demands.setdefault(sector, [0., 0.])
             item[0] += weight
             item[1] += weight*deg
@@ -150,6 +158,17 @@ class ZonePolicyV2:
         for e in located:
             track = e['track']
             weight = max(.05, track.score)*(.5 if track.state == 'coasting' else 1.)
+            dominant = None
+            if objectives:
+                need, t_local, (influence, dominant) = objectives.need(self.geometry, e['point'], size)
+                e.update(need=round(need, 3), t_local_c=round(t_local, 2),
+                         dominant_source=dominant.id if dominant and influence >= objectives.min_influence else None)
+                if influence < objectives.min_influence:
+                    dominant = None
+                weight *= need
+                if need <= 0:
+                    e['aim'] = 'no_thermal_need'
+                    continue
             if e['in_deadzone']:
                 e['aim'] = 'diffuse_deadzone'
                 diffuse_requested = diffuse_requested or len(located) == 1
@@ -161,9 +180,16 @@ class ZonePolicyV2:
             if strategy == 'direct_limited':
                 mode = self.exposure.mode(track.id, timestamp)
             deg = self._throw_deg(e['range'])
+            if mode != 'indirect' and e['sector'] in excluded:
+                mode = 'indirect'  # own sector is an avoid zone: redirect beside it
+                e['redirected_by_avoid_zone'] = True
             if mode == 'indirect':
-                sector = self._indirect_sector(e, occupied)
-                e['aim'] = 'indirect'
+                sector, kind = None, 'indirect'
+                if dominant is not None and objectives.mode == 'cool':
+                    sector, kind = self._intercept_sector(e, dominant, size, excluded), 'intercept'
+                if sector is None:
+                    sector, kind = self._indirect_sector(e, occupied, excluded), 'indirect'
+                e['aim'] = kind if sector is not None else 'blocked_by_avoid_zone'
                 demand(sector, weight, deg)
                 e['aim_sector'] = sector_name(sector)
                 continue
@@ -175,11 +201,21 @@ class ZonePolicyV2:
                 neighbour = (e['sector']+(1 if offset > 0 else -1)) % N_SECTORS
                 demand(neighbour, .5*weight, deg)
 
+        surplus_used = False
+        # Surplus loads only in an occupied room: an empty room keeps the v1 idle/fan-stop behaviour.
+        if objectives and located and len(demands) < self.max_active:
+            extra = objectives.surplus_demands(self.geometry, size, excluded)
+            for sector, value in sorted(extra.items(), key=lambda kv: -kv[1]):
+                if sector not in demands and len(demands) < self.max_active:
+                    demand(sector, value, self.open_deg)
+                    surplus_used = True
+
         plan, reason, overflow = {}, None, False
         if demands:
             chosen, overflow = self._allocate(timestamp, demands)
             plan = {sector_name(s): round(self._clip(demands[s][1]/demands[s][0]), 2) for s in chosen}
-            reason = 'time_shared_overflow' if overflow else 'sector_plan'
+            reason = ('time_shared_overflow' if overflow else
+                      'surplus_only' if surplus_used and not any(e.get('aim_sector') for e in located) else 'sector_plan')
         elif diffuse_requested:
             plan = {sector_name(s): self._clip(self.diffuse_deg) for s in range(N_SECTORS)}
             reason = 'diffuse_pattern'
@@ -187,9 +223,29 @@ class ZonePolicyV2:
         else:
             self.active, self.active_since = (), None
 
-        return self._decision(timestamp, located, plan, reason, overflow, strategy, comfort_info)
+        decision = self._decision(timestamp, located, plan, reason, overflow, strategy, comfort_info)
+        if objectives:
+            if not plan and located and all(e.get('aim') == 'no_thermal_need' for e in located):
+                decision['reason'] = 'no_thermal_need'
+            decision['objective'] = dict(
+                mode=objectives.mode, excluded_sectors=[sector_name(x) for x in sorted(excluded)],
+                sector_scores={sector_name(k): round(v[0], 3) for k, v in sorted(demands.items())},
+                surplus_used=surplus_used,
+                heat_sources=[dict(id=h.id, x=h.x, y=h.y, delta_t=h.delta_t, kind=h.kind) for h in objectives.heat_sources],
+                avoid_zones=[dict(id=z.id, x=z.x, y=z.y) for z in objectives.avoid_zones])
+        return decision
 
-    def _indirect_sector(self, entry, occupied):
+    def _intercept_sector(self, entry, source, size, excluded):
+        """Aim between the heat source and the person; never at the person's own sector."""
+        objectives = self.objectives
+        bearing, source_bearing = objectives.intercept_bearing(self.geometry, entry['point'], source, size)
+        sector = int((bearing+WIDTH/2)//WIDTH) % N_SECTORS
+        if sector == entry['sector']:
+            lean = (source_bearing-entry['sector']*WIDTH+180) % 360-180
+            sector = (entry['sector']+(1 if lean >= 0 else -1)) % N_SECTORS
+        return None if sector in excluded else sector
+
+    def _indirect_sector(self, entry, occupied, excluded=frozenset()):
         """Neighbour sector beside the person, preferring one nobody stands in."""
         offset = (entry['bearing']-entry['sector']*WIDTH+180) % 360-180
         track_id = entry['track'].id
@@ -199,11 +255,12 @@ class ZonePolicyV2:
         steps = max(1, round(self.indirect_offset/WIDTH))
         for side in (near_side, -near_side):
             candidate = (entry['sector']+side*steps) % N_SECTORS
-            if candidate not in occupied:
+            if candidate not in occupied and candidate not in excluded:
                 self.indirect_side[track_id] = side
                 return candidate
         self.indirect_side[track_id] = near_side
-        return (entry['sector']+near_side*steps) % N_SECTORS
+        fallback = (entry['sector']+near_side*steps) % N_SECTORS
+        return None if fallback in excluded else fallback
 
     def _allocate(self, timestamp, demands):
         ranked = sorted(demands, key=lambda s: (-demands[s][0], s))
@@ -239,6 +296,9 @@ class ZonePolicyV2:
             info.update(bearing_deg=round(e['bearing'], 2), range=e['range'], range_unit=self.geometry.range_unit,
                         observed_sector=sector_name(e['observed']), selected_sector=sector_name(e['sector']),
                         aim=e.get('aim'), aim_sector=e.get('aim_sector'), in_deadzone=e['in_deadzone'])
+            for key in ('need', 't_local_c', 'dominant_source', 'redirected_by_avoid_zone'):
+                if key in e:
+                    info[key] = e[key]
             targets.append(info)
         if plan:
             status = 'tracking'
