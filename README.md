@@ -63,4 +63,5 @@ ssh -N -T \
 - [화면·로그·중복 실행 상세](docs/live-console.md)
 - [GPIO 단독 서보 시험과 보정](docs/gpio-bench.md)
 - [YOLO26n 파인튜닝·최종 테스트·카메라 연결](docs/yolo26-cap.md)
+- [알고리즘 v2: 다인 추적·쾌적 기반 조준·지연 최적화](docs/algorithm-v2.md) — `--algorithm yolo26n_v2`, `aircon-eval`, `aircon-thermal`
 - [아키텍처](docs/architecture.md) · [기여 규칙](CONTRIBUTING.md)

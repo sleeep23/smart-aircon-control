@@ -91,13 +91,27 @@ class LouverCommandBuilder:
         sector = decision.get('selected_sector')
         center = decision.get('raw_center_px')
         valid_center = isinstance(center, (list, tuple)) and len(center) == 2 and all(number(x) for x in center)
-        usable = (stop_reason is None and decision.get('status') == 'tracking'
-                  and sector in SECTORS and valid_center)
-        target = self.config['sector_to_louver'][sector] if usable else None
+        plan = decision.get('sector_plan')
+        has_plan = (isinstance(plan, dict) and bool(plan) and set(plan) <= set(SECTORS)
+                    and all(number(v) for v in plan.values()))
+        if plan and not has_plan:
+            raise ValueError('sector_plan must map S1..S6 to finite angles')
+        tracking = stop_reason is None and decision.get('status') == 'tracking'
+        usable = tracking and (has_plan or (sector in SECTORS and valid_center))
         angles = self.config['idle_deg'][:]
-        if usable:
-            index = LOUVERS.index(target)
+        active = []
+        if usable and has_plan:
+            # Multi-louver goal from zone policy v2, clipped to each louver's limits.
+            for name, deg in sorted(plan.items()):
+                index = LOUVERS.index(self.config['sector_to_louver'][name])
+                angles[index] = max(self.config['min_deg'][index], min(self.config['max_deg'][index], deg))
+                active.append(LOUVERS[index])
+        elif usable:
+            index = LOUVERS.index(self.config['sector_to_louver'][sector])
             angles[index] = self.config['open_deg'][index]
+            active.append(LOUVERS[index])
+        target = (self.config['sector_to_louver'][sector] if usable and sector in SECTORS
+                  else active[0] if active else None)
         self.sequence += 1
         return {
             'schema_version': 1, 'session_id': self.session_id,
@@ -111,7 +125,7 @@ class LouverCommandBuilder:
                                       else 'no_current_confirmed_target'),
             'observation_status': decision.get('status'),
             'geometry': decision.get('geometry', 'unknown'),
-            'selected_sector': sector, 'target_louver': target,
+            'selected_sector': sector, 'target_louver': target, 'active_louvers': active,
             'louver_order': list(LOUVERS), 'louver_deg': angles,
             'angle_reference': 'absolute_louver_opening_from_closed_deg',
             'direction_mapping_calibrated': self.config['direction_mapping_calibrated'],
