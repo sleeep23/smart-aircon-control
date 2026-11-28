@@ -45,6 +45,8 @@ Replay is paced by recording timestamps when `rgb_timestamps.csv` is alongside t
 
 The React dashboard uses shadcn/ui (New York / Radix) components. `실시간 모니터링` and `수동 제어` are **view tabs only**; switching tabs does not call a control endpoint or stop an active manual lease. Explicitly select a mode and press `모드 전환` to change the actual controller mode. Editing a number or slider does not send a target; `각도 적용` submits the selected louver. Hiding the browser window still releases the manual target as before.
 
+The preview is pixelated by default (`--preview pixelate|schematic|off|full`, see [privacy.md](privacy.md)); with `off` the stream returns 404 and control keeps running.
+
 `영상 산출` is the camera algorithm's preview, including in manual mode. `명령값` is the scheduler's current requested goal. The recent log shows the angles in batches passed to the adapter, including simulated and blocked batches. `정착 추정` is the scheduler's timer-based pose, never an encoder measurement. Camera previews are marked unavailable once stale. Disconnected displays retain last-known data with a warning.
 
 Recent log rows include wall-clock time, batch targets and adapter result. `전체 로그` pages through persisted batch records in the current run and can download `transmissions.jsonl`. Each log row's JSON includes the corresponding original scheduler event and adapter result. `원본 JSON` opens a frozen snapshot; opening details does not affect control. The dashboard does not publish other files from the recording directory.

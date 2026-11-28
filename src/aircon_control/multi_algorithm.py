@@ -4,6 +4,7 @@ Algorithm specs registered in ``algorithms.load_algorithm``:
 
 * ``yolo26n_v2``  – fine-tuned YOLO (coke_cap by default, any class list allowed)
 * ``red_cap_v2``  – legacy HSV detector, no ML dependency (handy for laptops/CI)
+* ``thermal_v2``  – thermal camera only (privacy mode): people and heat sources by temperature
 
 Every decision carries ``latency`` (per-stage ms) and ``roi`` so the dashboard and
 offline reports can show where time goes.
@@ -125,6 +126,74 @@ class FisheyeUnwarpDetector:
         return kept
 
 
+class ThermalPersonDetector:
+    """Thermal-only sensing: no RGB pixels, so no faces (privacy mode).
+
+    Input is a degC frame (MLX90640 32x24, usually upsampled by the source). Warm
+    blobs are split by peak temperature:
+
+    * person       ``person_c[0] <= peak < person_c[1]`` (clothed body surface ~28-36 degC)
+    * heat source  ``peak >= hot_above_c`` (stove, heater, kettle)
+
+    Blobs between the two bands are ignored instead of guessed, and so is the warm
+    ring around anything hotter than a person (a person touching a stove is lost
+    rather than a stove being taken for a person). People are returned
+    as detections for the tracker; heat sources are exposed through
+    ``heat_sources()`` and become objective modifiers every frame.
+    """
+
+    def __init__(self, *, person_c=(28., 38.), hot_above_c=45., min_excess_k=2.5, min_area_fraction=.004,
+                 heat_radius=.12):
+        if not person_c[0] < person_c[1] <= hot_above_c:
+            raise ValueError('Expected person_c low < high <= hot_above_c')
+        self.person_c, self.hot_above, self.min_excess = tuple(person_c), hot_above_c, min_excess_k
+        self.min_area_fraction, self.heat_radius = min_area_fraction, heat_radius
+        self.last_heat = []
+        self.metadata = dict(detector='thermal_person', person_c=list(person_c), hot_above_c=hot_above_c,
+                             min_excess_k=min_excess_k)
+
+    def detect(self, image, imgsz=None):
+        import cv2
+        import numpy as np
+        from .objectives import HeatSource
+        if image.ndim != 2:
+            raise ValueError('thermal_v2 expects a 2-D degC frame (use a thermal source)')
+        frame = np.nan_to_num(image.astype('float32'), nan=float(np.nanmedian(image)))
+        height, width = frame.shape
+        background = float(np.median(frame))
+        min_area = self.min_area_fraction*width*height
+        people, heat = [], []
+        # Heat sources: blobs at or above hot_above.
+        hot = (frame >= self.hot_above).astype('uint8')
+        count, labels, stats, centroids = cv2.connectedComponentsWithStats(hot)
+        for i in range(1, count):
+            if stats[i, cv2.CC_STAT_AREA] < min_area/4:
+                continue
+            cx, cy = (float(c) for c in centroids[i])
+            peak = float(frame[labels == i].max())
+            heat.append(HeatSource(f'thermal_hot{len(heat)}', cx/width, cy/height, peak-background,
+                                   self.heat_radius, 'active'))
+        # Anything warmer than a person, plus a margin, is excluded so the warm ring
+        # around a stove is not mistaken for a person standing there.
+        margin = max(1, round(.03*width))
+        too_warm = cv2.dilate((frame >= self.person_c[1]).astype('uint8'), np.ones((2*margin+1, 2*margin+1), 'uint8'))
+        body = ((frame > max(self.person_c[0], background+self.min_excess)) & (too_warm == 0)).astype('uint8')
+        count, labels, stats, centroids = cv2.connectedComponentsWithStats(body)
+        for i in range(1, count):
+            area = stats[i, cv2.CC_STAT_AREA]
+            if area < min_area:
+                continue
+            x, y, w, h = (float(v) for v in stats[i, :4])
+            peak = float(frame[labels == i].max())
+            cx, cy = (float(c) for c in centroids[i])
+            people.append(Detection((cx, cy), (x, y, w, h), float(area), min(1., (peak-background)/8.)))
+        self.last_heat = heat
+        return sorted(people, key=lambda d: d.score, reverse=True)
+
+    def heat_sources(self):
+        return list(self.last_heat)
+
+
 def _offset(detections, dx, dy):
     return [Detection((d.center[0]+dx, d.center[1]+dy), (d.bbox[0]+dx, d.bbox[1]+dy, d.bbox[2], d.bbox[3]),
                       d.area, d.score) for d in detections]
@@ -140,6 +209,8 @@ class MultiTargetAlgorithm:
         self.comfort_source = comfort_source  # callable(time_s) -> ComfortState | dict | None
         self.stats = LatencyStats()
         self.name = name
+        objectives = getattr(self.policy, 'objectives', None)
+        self.static_heat = list(objectives.heat_sources) if objectives is not None else []
         self.metadata = dict(algorithm=name, detector=getattr(detector, 'metadata', None),
                              policy=type(self.policy).__name__, strategy=self.policy.strategy,
                              geometry=self.policy.geometry.name,
@@ -158,6 +229,9 @@ class MultiTargetAlgorithm:
             x1, y1, x2, y2 = crop
             detections = _offset(self.detector.detect(image[y1:y2, x1:x2], self.roi_imgsz), x1, y1)
         timer.mark('detect')
+        objectives = getattr(self.policy, 'objectives', None)
+        if objectives is not None and hasattr(self.detector, 'heat_sources'):
+            objectives.update_heat_sources(self.static_heat+self.detector.heat_sources())
         tracks = self.tracker.step(frame.time_s, detections, (width, height))
         timer.mark('track')
         if self.range_provider is not None and tracks:
@@ -179,7 +253,7 @@ def build_multi_algorithm(kind='yolo26n_v2', *, origin=(.5, .5), offset_deg=0, w
                           class_names=('coke_cap',), confidence=.25, imgsz=640, device='cpu',
                           strategy='direct', max_active_sectors=2, lead_s=.8, roi=True,
                           roi_imgsz=320, floor_calibration=None, focal_px=None, object_size_m=.03,
-                          comfort=None, throw=None, objectives=None, fisheye_unwarp=False):
+                          comfort=None, throw=None, objectives=None, fisheye_unwarp=False, thermal=None):
     from .geometry import FloorHomographyGeometry, ImagePolarGeometry
     from .depth import BBoxSizeRange
     from .comfort import ComfortState
@@ -191,6 +265,8 @@ def build_multi_algorithm(kind='yolo26n_v2', *, origin=(.5, .5), offset_deg=0, w
             detector, roi = FisheyeUnwarpDetector(detector, imgsz=max(imgsz, 1024)), False
     elif kind == 'red_cap_v2':
         detector, roi = HsvDetector(), False
+    elif kind == 'thermal_v2':
+        detector, roi = ThermalPersonDetector(**(thermal or {})), False
     else:
         raise ValueError(f'Unknown multi-target algorithm {kind}')
     geometry = (FloorHomographyGeometry.load(floor_calibration) if floor_calibration
@@ -198,6 +274,8 @@ def build_multi_algorithm(kind='yolo26n_v2', *, origin=(.5, .5), offset_deg=0, w
     from .objectives import ObjectiveModel
     if objectives is not None and not isinstance(objectives, ObjectiveModel):
         objectives = ObjectiveModel.load(objectives)
+    if kind == 'thermal_v2' and objectives is None:
+        objectives = ObjectiveModel()  # detected heat sources need a model to modify people's need
     policy = ZonePolicyV2(geometry, strategy=strategy, max_active_sectors=max_active_sectors,
                           lead_s=lead_s, throw=throw, objectives=objectives)
     range_provider = BBoxSizeRange(focal_px=focal_px, object_size_m=object_size_m) if focal_px else None

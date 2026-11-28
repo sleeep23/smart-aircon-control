@@ -6,13 +6,17 @@ import time
 from .manual import ManualController
 from .louver import LouverCommandBuilder
 from .overlay import annotate
+from .privacy import DEFAULT_PREVIEW, check_preview_mode, privacy_preview, privacy_state
 from .vision_freshness import freshness_state
 
 
 class LiveController(ManualController):
-    def __init__(self, *args, source_factory, algorithm, origin=(.5, .5), offset_deg=0, **kwargs):
+    def __init__(self, *args, source_factory, algorithm, origin=(.5, .5), offset_deg=0,
+                 preview=DEFAULT_PREVIEW, sensor='rgb', **kwargs):
         if kwargs.get('enable_hardware'):
             raise ValueError('Vision console supports dry-run only')
+        self.preview = check_preview_mode(preview)
+        self.sensor = sensor
         super().__init__(*args, **kwargs)
         self.source_factory, self.algorithm = source_factory, algorithm
         self.origin, self.offset = origin, offset_deg
@@ -37,6 +41,7 @@ class LiveController(ManualController):
         self.logs.snapshot('vision_config_used.json',
             dict(origin=list(origin), offset_deg=offset_deg,
                  algorithm=type(algorithm).__module__+':'+type(algorithm).__name__,
+                 privacy=privacy_state(self.preview, self.sensor),
                  detector_config=getattr(algorithm, 'metadata', None)))
 
     def start(self):
@@ -111,10 +116,13 @@ class LiveController(ManualController):
                     sequence = self.raw_sequence
                     frame, captured = self.raw
                 decision = self.algorithm.process(frame)
-                image = self._annotate(frame.image.copy(), decision)
-                ok, encoded = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 75])
-                if not ok:
-                    raise ValueError('JPEG encoding failed')
+                encoded = None
+                base = privacy_preview(frame.image, self.preview)
+                if base is not None:
+                    ok, encoded = cv2.imencode('.jpg', self._annotate(base, decision), [cv2.IMWRITE_JPEG_QUALITY, 75])
+                    if not ok:
+                        raise ValueError('JPEG encoding failed')
+                del frame, base  # nothing below this line holds camera pixels
                 now = time.monotonic()
                 with self.lock:
                     self.decision, self.observed_at = decision, captured
@@ -127,15 +135,20 @@ class LiveController(ManualController):
                         self.processing_fps = 1/max(now-previous, 1e-6)
                     previous = now
                     self.logs.write('decisions', decision)
-                with self.frame_condition:
-                    self.jpeg, self.jpeg_sequence = encoded.tobytes(), sequence
-                    self.frame_condition.notify_all()
+                if encoded is not None:
+                    with self.frame_condition:
+                        self.jpeg, self.jpeg_sequence = encoded.tobytes(), sequence
+                        self.frame_condition.notify_all()
         except Exception as exc:
             with self.lock:
                 self.camera_status, self.camera_error = 'error', str(exc)
 
     def _annotate(self, image, decision):
         return annotate(image, decision, self.origin, self.offset)
+
+    @property
+    def preview_enabled(self):
+        return self.preview != 'off'
 
     def wait_jpeg(self, sequence):
         with self.frame_condition:
@@ -151,7 +164,8 @@ class LiveController(ManualController):
             result.update(control_mode=self.control_mode, requested_command=copy.deepcopy(self.requested),
                 vision=dict(status=self.camera_status, error=self.camera_error,
                     decision=copy.deepcopy(self.decision), computed_command=copy.deepcopy(self.computed_command), **freshness,
-                    processed_frames=self.processed, processing_fps=self.processing_fps))
+                    processed_frames=self.processed, processing_fps=self.processing_fps,
+                    privacy=privacy_state(self.preview, self.sensor)))
             return result
 
     def close(self):

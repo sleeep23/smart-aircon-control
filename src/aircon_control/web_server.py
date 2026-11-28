@@ -18,6 +18,7 @@ from .gpio_adapter import DEFAULT_GPIO_CONFIG
 from .arduino_bridge import DEFAULT_ARDUINO_CONFIG
 from .instance_lock import single_instance
 from .algorithms import add_algorithm_arguments, algorithm_from_args
+from .privacy import DEFAULT_PREVIEW, PREVIEW_MODES
 
 
 WEB = Path(__file__).with_name('web')
@@ -79,6 +80,8 @@ def make_server(controller, port=8080):
                         pass
                 return
             if self.path == '/stream.mjpg':
+                if not getattr(controller, 'preview_enabled', True):
+                    return self.reply(404, {'error': 'Preview disabled by privacy mode'})
                 if not hasattr(controller, 'wait_jpeg'):
                     return self.reply(503, {'error': 'Start with --picamera, --camera or --video'})
                 self.connection.settimeout(3)
@@ -178,6 +181,10 @@ def _main():
     source.add_argument('--picamera', action='store_true')
     source.add_argument('--camera', type=int, metavar='INDEX', help='Laptop/USB camera via OpenCV (Pi-less)')
     source.add_argument('--video', type=Path, help='Paced replay for development; stops at EOF')
+    source.add_argument('--thermal-npz', type=Path, help='Thermal-only replay (MLX90640 .npz); use --algorithm thermal_v2')
+    source.add_argument('--thermal-serial', metavar='PORT', help='Thermal-only live MLX90640 over serial; use --algorithm thermal_v2')
+    parser.add_argument('--preview', choices=PREVIEW_MODES, default=DEFAULT_PREVIEW,
+                        help='Camera preview privacy: pixelate (default), schematic, off, or full (calibration only)')
     add_algorithm_arguments(parser)
     parser.add_argument('--origin', type=float, nargs=2, default=(.5, .5))
     parser.add_argument('--offset-deg', type=float, default=0)
@@ -189,13 +196,16 @@ def _main():
             max_sessions=args.log_max_sessions)
     except ValueError as exc:
         parser.error(str(exc))
-    vision = args.picamera or args.video is not None or args.camera is not None
+    thermal = args.thermal_npz is not None or args.thermal_serial is not None
+    if thermal != (args.algorithm == 'thermal_v2'):
+        parser.error('Thermal sources and --algorithm thermal_v2 go together')
+    vision = args.picamera or args.video is not None or args.camera is not None or thermal
     if vision and args.enable_hardware:
         parser.error('Camera integration is dry-run only; remove --enable-hardware')
     controller_class, extra = ManualController, {}
     if vision:
         from .live import LiveController
-        from .sources import PiCameraSource, VideoSource, WebcamSource
+        from .sources import PiCameraSource, ThermalNpzSource, ThermalSerialSource, VideoSource, WebcamSource
         controller_class = LiveController
         try:
             algorithm = algorithm_from_args(args)
@@ -203,13 +213,18 @@ def _main():
             parser.error(str(exc))
         if args.picamera:
             factory = lambda: PiCameraSource(None)  # noqa: E731
+        elif args.thermal_npz is not None:
+            factory = lambda: ThermalNpzSource(args.thermal_npz)  # noqa: E731
+        elif args.thermal_serial is not None:
+            factory = lambda: ThermalSerialSource(args.thermal_serial)  # noqa: E731
         elif args.camera is not None:
             factory = lambda: WebcamSource(args.camera)  # noqa: E731
         else:
             factory = lambda: VideoSource(args.video)  # noqa: E731
         extra = dict(source_factory=factory,
                      algorithm=algorithm,
-                     origin=tuple(args.origin), offset_deg=args.offset_deg)
+                     origin=tuple(args.origin), offset_deg=args.offset_deg,
+                     preview=args.preview, sensor='thermal' if thermal else 'rgb')
     controller = controller_class(json.loads(args.louver_config.read_text()),
         json.loads(args.scheduler_config.read_text()), json.loads(args.pca_config.read_text()),
         args.log_dir or Path('runs')/datetime.now().strftime('manual_%Y%m%d_%H%M%S_%f'),

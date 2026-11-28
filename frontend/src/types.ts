@@ -13,5 +13,6 @@ export type ControllerState = {
  vision?: { status: string; error: string | null; stale: boolean; frame_age_s: number | null;
    preview_stale?: boolean; preview_age_s?: number | null; preview_stale_after_s?: number;
    processing_fps: number; processed_frames: number; computed_command: Command | null;
+   privacy?: { preview: 'pixelate' | 'schematic' | 'off' | 'full'; sensor: 'rgb' | 'thermal'; frames_written_to_disk: boolean };
    decision: { selected_sector: string | null; observed_sector: string | null; status: string; reason: string; candidate_count: number; [key: string]: unknown } | null }
 }
