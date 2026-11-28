@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Activity, ArrowRight, Braces, Camera, Check, ChevronDown, CircleAlert, Download, Expand, Hand, History, Layers3, Radio, RotateCcw, Send, Settings2, Wind, Wifi, WifiOff } from 'lucide-react'
+import { Activity, ArrowRight, Braces, Camera, Check, ShieldCheck, ChevronDown, CircleAlert, Download, Expand, Hand, History, Layers3, Radio, RotateCcw, Send, Settings2, Wind, Wifi, WifiOff } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -15,6 +15,7 @@ const degrees = (n: number | null | undefined) => n == null ? '—' : `${Number(
 const movesText = (moves: Move[]) => moves.map(m => `${m.louver} ${degrees(m.opening_deg)}`).join(' · ') || '없음'
 const timeText = (value: string) => new Date(value).toLocaleTimeString('en-GB', {hour12: false})
 const phaseText: Record<string, string> = {moving_estimate: '이동 중 · 추정', settling: '안정화 대기', ready_estimate: '다음 명령 대기', error: '제어 오류'}
+const privacyText: Record<string, string> = {pixelate: '모자이크', schematic: '도식만', off: '미리보기 꺼짐', full: '원본(보정용)'}
 const reasonText: Record<string, string> = {confirming_candidate: '구역 확정 대기', candidate_confirmed: '구역 선택 확정', sector_held: '선택 구역 유지', no_valid_observation: '유효 표식 대기', observation_timeout: '표식 유실', direction_undefined_near_origin: '중심부 · 방향 미정'}
 const errorText: Record<string, string> = {'Manual lease expired; submit target again': '유지 시간이 만료됐어요. 각도를 다시 적용해 주세요.', 'Switch to manual mode before setting a target': '실제 제어 모드를 수동으로 전환한 뒤 적용해 주세요.', 'Controller unavailable': '제어기를 사용할 수 없습니다.', 'This louver has no GPIO mapping': '이 루버는 GPIO 연결이 설정되지 않았습니다.'}
 function resultText(row: Pick<LogRow, 'status' | 'dry_run' | 'writes_performed'>) {
@@ -200,9 +201,9 @@ export default function App() {
      <div className="flow-step"><span className="step-icon"><Send size={17}/></span><div><span>04 명령 전송 {s?.dry_run ? '· 모의' : ''}</span><strong>{!connected ? '상태 확인 필요' : lastResult}</strong></div></div>
     </div>
     <TabsContent value="monitor" forceMount className="view-panel monitor-view">
-     <Card className="camera-card"><SectionTitle icon={<Camera size={16}/>} title="카메라 · 감지 영역" aside={<Pill tone={previewFresh && !imageError ? 'green' : 'neutral'}><span className="status-dot"/>{!vision ? '미사용' : !connected ? '연결 끊김' : imageError ? '영상 연결 오류' : !previewFresh ? '갱신 대기' : '실시간'}</Pill>}/>
-      <div className="video-frame">{vision ? <img key={streamKey} src="/stream.mjpg" alt="카메라 영상, 감지된 표식과 6개 방향 구역" onError={() => setImageError(true)} onLoad={() => setImageError(false)}/> : <div className="video-empty"><Camera size={30}/><strong>카메라 입력이 없습니다</strong><span>카메라를 사용하는 서버에서 영상이 표시됩니다.</span></div>}
-       {vision && (!previewFresh || imageError) && <div className="video-overlay"><span>{!connected ? '연결 끊김 · 마지막 영상' : vision.error ? '카메라 입력 오류' : imageError ? '영상 연결 오류' : vision.status === 'ended' ? '입력 종료 · 마지막 영상' : '영상 갱신 대기'}</span>{imageError && <Button variant="secondary" size="sm" onClick={() => {setImageError(false); setStreamKey(v => v + 1)}}>영상 재연결</Button>}</div>}
+     <Card className="camera-card"><SectionTitle icon={<Camera size={16}/>} title={`카메라 · 감지 영역${vision?.privacy ? ` · ${privacyText[vision.privacy.preview]}${vision.privacy.sensor === 'thermal' ? ' · 열화상' : ''}` : ''}`} aside={<Pill tone={previewFresh && !imageError ? 'green' : 'neutral'}><span className="status-dot"/>{!vision ? '미사용' : !connected ? '연결 끊김' : imageError ? '영상 연결 오류' : !previewFresh ? '갱신 대기' : '실시간'}</Pill>}/>
+      <div className="video-frame">{vision?.privacy?.preview === 'off' ? <div className="video-empty"><ShieldCheck size={30}/><strong>프라이버시 모드 · 영상 미리보기 꺼짐</strong><span>인식은 계속 동작하며, 좌표와 구역 명령만 표시됩니다.</span></div> : vision ? <img key={streamKey} src="/stream.mjpg" alt="카메라 영상, 감지된 표식과 6개 방향 구역" onError={() => setImageError(true)} onLoad={() => setImageError(false)}/> : <div className="video-empty"><Camera size={30}/><strong>카메라 입력이 없습니다</strong><span>카메라를 사용하는 서버에서 영상이 표시됩니다.</span></div>}
+       {vision && vision.privacy?.preview !== 'off' && (!previewFresh || imageError) && <div className="video-overlay"><span>{!connected ? '연결 끊김 · 마지막 영상' : vision.error ? '카메라 입력 오류' : imageError ? '영상 연결 오류' : vision.status === 'ended' ? '입력 종료 · 마지막 영상' : '영상 갱신 대기'}</span>{imageError && <Button variant="secondary" size="sm" onClick={() => {setImageError(false); setStreamKey(v => v + 1)}}>영상 재연결</Button>}</div>}
        <span className="video-label">RGB · 가상 구역 S1–S6</span>
       </div>
       <div className="camera-footer"><div><span>선택 방향</span><strong>{fresh ? decision?.selected_sector ?? '미확정' : '—'}</strong></div><div><span>감지 상태</span><strong>{!previewFresh ? '입력 대기' : !fresh ? '인식 지연 · 제어 미사용' : reasonText[decision?.reason ?? ''] ?? '인식 처리 중'}</strong></div><div><span>프레임 경과</span><strong>{vision?.frame_age_s == null ? '—' : `${vision.frame_age_s.toFixed(2)}초`}</strong></div></div>

@@ -30,7 +30,7 @@ def load_algorithm(spec='yolo26n', **kwargs):
         return YoloCapAlgorithm(**kwargs)
     if spec == 'red_cap':
         return RedCapAlgorithm(**kwargs)
-    if spec in ('yolo26n_v2', 'red_cap_v2'):
+    if spec in ('yolo26n_v2', 'red_cap_v2', 'thermal_v2'):
         from .multi_algorithm import build_multi_algorithm
         return build_multi_algorithm(spec, **kwargs)
     # Explicit local plug-in, e.g. my_team.yolo:MyAlgorithm.
@@ -43,7 +43,7 @@ def load_algorithm(spec='yolo26n', **kwargs):
 
 def add_algorithm_arguments(parser):
     parser.add_argument('--algorithm', default='yolo26n',
-                        help='yolo26n (default), yolo26n_v2 (multi-target), red_cap, red_cap_v2, or module:Class')
+                        help='yolo26n (default), yolo26n_v2 (multi-target), red_cap, red_cap_v2, thermal_v2 (thermal only), or module:Class')
     parser.add_argument('--weights', type=Path, help=f'Fine-tuned coke_cap weights (default: {DEFAULT_WEIGHTS})')
     parser.add_argument('--confidence', type=float, default=.25, help='YOLO detection threshold, (0, 1]')
     parser.add_argument('--imgsz', type=int, default=960, help='YOLO input size; match training when possible')
@@ -62,6 +62,9 @@ def add_algorithm_arguments(parser):
                     help='Overhead fisheye: detect on a polar-unwarped panorama (upright people)')
     v2.add_argument('--objectives', type=Path,
                     help='Objective JSON: heat sources, avoid zones, cool/heat mode (docs/algorithm-v2.md)')
+    v2.add_argument('--person-temp', type=float, nargs=2, metavar=('LOW_C', 'HIGH_C'), default=(28., 38.),
+                    help='thermal_v2: peak temperature band classified as a person')
+    v2.add_argument('--hot-above', type=float, default=45., help='thermal_v2: peak temperature classified as a heat source')
     v2.add_argument('--comfort', type=float, nargs=2, metavar=('TEMP_C', 'RH'),
                     help='Room temperature/humidity for --strategy auto')
 
@@ -71,11 +74,13 @@ def algorithm_from_args(args):
     if args.algorithm == 'yolo26n':
         kwargs.update(weights=args.weights or DEFAULT_WEIGHTS, confidence=args.confidence,
                       imgsz=args.imgsz, device=args.device)
-    elif args.algorithm in ('yolo26n_v2', 'red_cap_v2'):
+    elif args.algorithm in ('yolo26n_v2', 'red_cap_v2', 'thermal_v2'):
         kwargs.update(strategy=args.strategy, max_active_sectors=args.max_active, lead_s=args.lead_s,
                       roi=not args.no_roi, roi_imgsz=args.roi_imgsz, floor_calibration=args.floor_calibration,
                       focal_px=args.focal_px, object_size_m=args.object_size_m,
                       comfort=tuple(args.comfort) if args.comfort else None, objectives=args.objectives)
+        if args.algorithm == 'thermal_v2':
+            kwargs.update(thermal=dict(person_c=tuple(args.person_temp), hot_above_c=args.hot_above))
         if args.algorithm == 'yolo26n_v2':
             kwargs.update(fisheye_unwarp=args.fisheye_unwarp)
             kwargs.update(weights=args.weights or DEFAULT_WEIGHTS, class_names=tuple(args.classes),

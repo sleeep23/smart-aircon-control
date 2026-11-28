@@ -66,4 +66,5 @@ ssh -N -T \
 - [YOLO26n 파인튜닝·최종 테스트·카메라 연결](docs/yolo26-cap.md)
 - [오프라인 데모: 영상 → 구역 선정 → 루버 (Pi 없이)](docs/offline-demo.md) — `aircon-demo`
 - [알고리즘 v2: 다인 추적·쾌적 기반 조준·지연 최적화](docs/algorithm-v2.md) — `--algorithm yolo26n_v2`, `aircon-eval`, `aircon-thermal`
+- [프라이버시: 영상 경계·미리보기 모드·열화상 단독 모드](docs/privacy.md) — `--preview`, `--algorithm thermal_v2`
 - [아키텍처](docs/architecture.md) · [기여 규칙](CONTRIBUTING.md)
