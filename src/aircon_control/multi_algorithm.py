@@ -10,6 +10,7 @@ Every decision carries ``latency`` (per-stage ms) and ``roi`` so the dashboard a
 offline reports can show where time goes.
 """
 import hashlib
+import json
 import math
 from pathlib import Path
 import time
@@ -253,7 +254,8 @@ def build_multi_algorithm(kind='yolo26n_v2', *, origin=(.5, .5), offset_deg=0, w
                           class_names=('coke_cap',), confidence=.25, imgsz=640, device='cpu',
                           strategy='direct', max_active_sectors=2, lead_s=.8, roi=True,
                           roi_imgsz=320, floor_calibration=None, focal_px=None, object_size_m=.03,
-                          comfort=None, throw=None, objectives=None, fisheye_unwarp=False, thermal=None):
+                          comfort=None, throw=None, objectives=None, fisheye_unwarp=False, thermal=None,
+                          radar=None):
     from .geometry import FloorHomographyGeometry, ImagePolarGeometry
     from .depth import BBoxSizeRange
     from .comfort import ComfortState
@@ -267,13 +269,32 @@ def build_multi_algorithm(kind='yolo26n_v2', *, origin=(.5, .5), offset_deg=0, w
         detector, roi = HsvDetector(), False
     elif kind == 'thermal_v2':
         detector, roi = ThermalPersonDetector(**(thermal or {})), False
+    elif kind == 'radar_v2':
+        from .radar import RadarDetector
+        detector, roi = RadarDetector(), False
     else:
         raise ValueError(f'Unknown multi-target algorithm {kind}')
-    geometry = (FloorHomographyGeometry.load(floor_calibration) if floor_calibration
-                else ImagePolarGeometry(origin, offset_deg))
+    tracker = None
+    if kind == 'radar_v2':
+        from .radar import CanvasFloorGeometry, FloorCanvas
+        canvas = (radar or {}).get('canvas') or FloorCanvas()
+        if floor_calibration:
+            raise ValueError('radar_v2 places targets on the floor itself; drop --floor-calibration')
+        geometry = CanvasFloorGeometry(canvas, offset_deg)
+        diagonal_m = math.hypot(*canvas.size)/canvas.px_per_m
+        tracker = MultiTargetTracker(max_jump_fraction=(radar or {}).get('max_jump_m', .8)/diagonal_m)
+    else:
+        geometry = (FloorHomographyGeometry.load(floor_calibration) if floor_calibration
+                    else ImagePolarGeometry(origin, offset_deg))
     from .objectives import ObjectiveModel
     if objectives is not None and not isinstance(objectives, ObjectiveModel):
-        objectives = ObjectiveModel.load(objectives)
+        data = objectives if isinstance(objectives, dict) else json.loads(Path(objectives).read_text())
+        if data.get('units') == 'm':
+            if kind != 'radar_v2':
+                raise ValueError('"units": "m" objectives need a floor geometry (radar_v2)')
+            from .radar import objectives_from_floor_m
+            data = objectives_from_floor_m(data, canvas)
+        objectives = ObjectiveModel.from_dict(data)
     if kind == 'thermal_v2' and objectives is None:
         objectives = ObjectiveModel()  # detected heat sources need a model to modify people's need
     policy = ZonePolicyV2(geometry, strategy=strategy, max_active_sectors=max_active_sectors,
@@ -283,6 +304,6 @@ def build_multi_algorithm(kind='yolo26n_v2', *, origin=(.5, .5), offset_deg=0, w
     if comfort is not None:
         state = ComfortState(*comfort)
         comfort_source = lambda _t: state
-    return MultiTargetAlgorithm(detector, policy=policy, range_provider=range_provider,
+    return MultiTargetAlgorithm(detector, tracker=tracker, policy=policy, range_provider=range_provider,
                                 roi=RoiPlanner() if roi else None, roi_imgsz=roi_imgsz,
                                 comfort_source=comfort_source, name=kind)
