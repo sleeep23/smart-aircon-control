@@ -183,6 +183,11 @@ def _main():
     source.add_argument('--video', type=Path, help='Paced replay for development; stops at EOF')
     source.add_argument('--thermal-npz', type=Path, help='Thermal-only replay (MLX90640 .npz); use --algorithm thermal_v2')
     source.add_argument('--thermal-serial', metavar='PORT', help='Thermal-only live MLX90640 over serial; use --algorithm thermal_v2')
+    source.add_argument('--radar-serial', metavar='PORT', help='HLK-LD2450 radar (256000 bps); use --algorithm radar_v2')
+    source.add_argument('--radar-replay', type=Path, help='Radar JSONL replay; use --algorithm radar_v2')
+    parser.add_argument('--radar-facing-deg', type=float, default=0., help='Radar boresight bearing (0 = S1 centre, CCW)')
+    parser.add_argument('--radar-position', type=float, nargs=2, metavar=('X_M', 'Y_M'), default=(0., 0.),
+                        help='Radar position relative to the indoor unit [m]')
     parser.add_argument('--preview', choices=PREVIEW_MODES, default=DEFAULT_PREVIEW,
                         help='Camera preview privacy: pixelate (default), schematic, off, or full (calibration only)')
     add_algorithm_arguments(parser)
@@ -199,14 +204,19 @@ def _main():
     thermal = args.thermal_npz is not None or args.thermal_serial is not None
     if thermal != (args.algorithm == 'thermal_v2'):
         parser.error('Thermal sources and --algorithm thermal_v2 go together')
-    vision = args.picamera or args.video is not None or args.camera is not None or thermal
+    radar = args.radar_serial is not None or args.radar_replay is not None
+    if radar != (args.algorithm == 'radar_v2'):
+        parser.error('Radar sources and --algorithm radar_v2 go together')
+    vision = args.picamera or args.video is not None or args.camera is not None or thermal or radar
     if vision and args.enable_hardware:
         parser.error('Camera integration is dry-run only; remove --enable-hardware')
     controller_class, extra = ManualController, {}
     if vision:
         from .live import LiveController
         from .sources import PiCameraSource, ThermalNpzSource, ThermalSerialSource, VideoSource, WebcamSource
+        from .radar import FloorCanvas, LD2450Source, RadarMount, RadarReplaySource
         controller_class = LiveController
+        mount, args.radar_canvas = RadarMount(tuple(args.radar_position), args.radar_facing_deg), FloorCanvas()
         try:
             algorithm = algorithm_from_args(args)
         except ValueError as exc:
@@ -217,6 +227,10 @@ def _main():
             factory = lambda: ThermalNpzSource(args.thermal_npz)  # noqa: E731
         elif args.thermal_serial is not None:
             factory = lambda: ThermalSerialSource(args.thermal_serial)  # noqa: E731
+        elif args.radar_serial is not None:
+            factory = lambda: LD2450Source(args.radar_serial, mount, args.radar_canvas)  # noqa: E731
+        elif args.radar_replay is not None:
+            factory = lambda: RadarReplaySource(args.radar_replay, mount, args.radar_canvas)  # noqa: E731
         elif args.camera is not None:
             factory = lambda: WebcamSource(args.camera)  # noqa: E731
         else:
@@ -224,7 +238,7 @@ def _main():
         extra = dict(source_factory=factory,
                      algorithm=algorithm,
                      origin=tuple(args.origin), offset_deg=args.offset_deg,
-                     preview=args.preview, sensor='thermal' if thermal else 'rgb')
+                     preview=args.preview, sensor='thermal' if thermal else 'radar' if radar else 'rgb')
     controller = controller_class(json.loads(args.louver_config.read_text()),
         json.loads(args.scheduler_config.read_text()), json.loads(args.pca_config.read_text()),
         args.log_dir or Path('runs')/datetime.now().strftime('manual_%Y%m%d_%H%M%S_%f'),

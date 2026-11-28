@@ -8,18 +8,21 @@ against ground truth. No Raspberry Pi, camera or servo required.
 
     aircon-eval --output runs/eval            # all scenarios x all policies
     aircon-eval --scenario crowd_5 --policy v1 v2_direct --plot
+    aircon-eval --scenario crowd_5 --policy v2_direct --sensor camera radar radar_wall --plot
 
 Metrics (per run; people-time weighted):
   served      fraction of person-time whose own sector louver is open
   beside      ... whose own sector is closed but a neighbour is open (indirect air)
   unserved    ... with no open louver in own/neighbour sector
   false_open  fraction of open-louver-time aimed at sectors with nobody in/next to it
+  worst_person  lowest per-person share of run time with own-sector airflow (fairness)
   max_direct  longest continuous direct exposure of any person [s]
   moves       scheduler move batches;   travel_deg  total commanded servo travel
   acquire_s   median delay from a person first appearing to receiving airflow
   handover_s  median delay after a person changes sector until airflow follows
 """
 import argparse
+import itertools
 from dataclasses import dataclass
 import json
 import math
@@ -39,6 +42,17 @@ from .zone_policy import N_SECTORS, WIDTH, ZonePolicyV2
 
 SIZE = (1280, 720)
 ORIGIN = (SIZE[0]/2, SIZE[1]/2)
+PX_PER_M = 100  # scene scale assumption (docs/specs/radar-input.md section 8)
+
+# Observation models. Radar values are assumptions from the LD2450 datasheet and user
+# reports, not measurements: results are conditional on them.
+SENSORS = {
+    'camera': dict(cap=None, sigma_px=None, fov_deg=360, static_drop=0., fp_rate=None),
+    'radar': dict(cap=3, sigma_px=.15*PX_PER_M, fov_deg=360, static_drop=0., fp_rate=.02),
+    'radar_static': dict(cap=3, sigma_px=.15*PX_PER_M, fov_deg=360, static_drop=.5, fp_rate=.02),
+    'radar_wall': dict(cap=3, sigma_px=.15*PX_PER_M, fov_deg=120, static_drop=0., fp_rate=.02),
+}
+STATIC_M_S = .1
 
 
 def polar(bearing, radius):
@@ -129,16 +143,36 @@ def make_policy(name, spec=None):
     return lambda t, dets, comfort: policy.step(t, tracker.step(t, dets, SIZE), SIZE, comfort)
 
 
-def detections_at(t, people, rng, *, jitter_px, miss_rate, fp_rate):
-    out, truth = [], []
+def _speed_m_s(person, t, dt=.05):
+    a, b = polar(*person.path(t)), polar(*person.path(t+dt))
+    return math.dist(a, b)/PX_PER_M/dt
+
+
+def detections_at(t, people, rng, *, jitter_px, miss_rate, fp_rate, sensor='camera'):
+    model = SENSORS[sensor]
+    sigma = jitter_px if model['sigma_px'] is None else model['sigma_px']
+    half = 20 if sensor == 'camera' else .25*PX_PER_M
+    out, truth, visible = [], [], []
     for person in people:
         bearing, radius = person.path(t)
         point = polar(bearing, radius)
         truth.append(point)
         if any(a <= t < b for a, b in person.gaps) or rng.random() < miss_rate:
             continue
-        noisy = (point[0]+rng.gauss(0, jitter_px), point[1]+rng.gauss(0, jitter_px))
-        out.append(Detection(noisy, (noisy[0]-20, noisy[1]-20, 40, 40), 1600, rng.uniform(.6, .95)))
+        if model['fov_deg'] < 360 and abs((bearing+180) % 360-180) > model['fov_deg']/2:
+            continue  # wall-mount radar facing S1: outside its field of view
+        if model['static_drop'] and _speed_m_s(person, t) < STATIC_M_S and rng.random() < model['static_drop']:
+            continue  # stationary target dropped by clutter removal
+        # noise drawn here, in the original order, so camera runs reproduce earlier results exactly
+        noisy = (point[0]+rng.gauss(0, sigma), point[1]+rng.gauss(0, sigma))
+        visible.append((radius, noisy))
+    if model['cap'] is not None:
+        visible = sorted(visible, key=lambda v: v[0])[:model['cap']]  # "nearest first" is an assumption
+    for _radius, noisy in visible:
+        out.append(Detection(noisy, (noisy[0]-half, noisy[1]-half, 2*half, 2*half), 4*half*half,
+                             rng.uniform(.6, .95) if sensor == 'camera' else .9))
+    if model['fp_rate'] is not None:
+        fp_rate = model['fp_rate']
     if rng.random() < fp_rate:
         p = (rng.uniform(0, SIZE[0]), rng.uniform(0, SIZE[1]))
         out.append(Detection(p, (p[0]-18, p[1]-18, 36, 36), 1300, rng.uniform(.25, .5)))
@@ -146,7 +180,7 @@ def detections_at(t, people, rng, *, jitter_px, miss_rate, fp_rate):
 
 
 def run(scenario, policy_name, *, fps=10, infer_ms=120, seed=0, jitter_px=6, miss_rate=.05,
-        louver_config=None, scheduler_config=None, timeline=False):
+        louver_config=None, scheduler_config=None, timeline=False, sensor='camera'):
     spec = SCENARIOS[scenario]
     rng = random.Random(seed)
     louver_config = louver_config or json.loads(Path(DEFAULT_CONFIG).read_text())
@@ -170,7 +204,7 @@ def run(scenario, policy_name, *, fps=10, infer_ms=120, seed=0, jitter_px=6, mis
         while frame_i < len(frames) and frames[frame_i] <= now+1e-9:
             t = frames[frame_i]
             dets, _ = detections_at(t, spec['people'], rng, jitter_px=jitter_px, miss_rate=miss_rate,
-                                    fp_rate=spec.get('fp_rate', .02))
+                                    fp_rate=spec.get('fp_rate', .02), sensor=sensor)
             # Room cools from 31 C to 25 C over the run: exercises auto strategy hand-over.
             comfort = dict(temp_c=31-6*t/duration, rh_percent=60)
             started = time.perf_counter()
@@ -192,7 +226,7 @@ def run(scenario, policy_name, *, fps=10, infer_ms=120, seed=0, jitter_px=6, mis
         rows.append((now, truth, open_sectors))
         now = round(now+tick, 6)
     result = score(rows, tick, spec.get('avoid_sectors', ()))
-    result.update(scenario=scenario, policy=policy_name, moves=moves, travel_deg=round(travel, 1),
+    result.update(scenario=scenario, policy=policy_name, sensor=sensor, moves=moves, travel_deg=round(travel, 1),
                   policy_ms_p50=round(statistics.median(compute_ms), 4) if compute_ms else None)
     if timeline:
         result['timeline'] = [dict(t=r[0], truth=r[1], open=sorted(r[2])) for r in rows]
@@ -252,11 +286,12 @@ def score(rows, dt, avoid_sectors=()):
 
 
 def markdown(results):
-    head = ('| scenario | policy | served | beside | unserved | false_open | max_direct_s '
+    head = ('| scenario | policy | sensor | served | beside | unserved | worst_person | false_open | max_direct_s '
             '| acquire_s | handover_s | moves | travel_deg |')
-    lines = [head, '|'+'---|'*11]
+    lines = [head, '|'+'---|'*13]
     for r in results:
-        lines.append('| {scenario} | {policy} | {served:.2f} | {beside:.2f} | {unserved:.2f} | {false_open:.2f} | '
+        r = dict(r, worst=min(r.get('served_by_person') or [0.]))
+        lines.append('| {scenario} | {policy} | {sensor} | {served:.2f} | {beside:.2f} | {unserved:.2f} | {worst:.2f} | {false_open:.2f} | '
                      '{max_direct_s} | {acquire_s} | {handover_s} | {moves} | {travel_deg} |'.format(**r))
     return '\n'.join(lines)
 
@@ -267,6 +302,8 @@ def plot(results, path):
     import matplotlib.pyplot as plt
     scenarios = list(dict.fromkeys(r['scenario'] for r in results))
     policies = list(dict.fromkeys(r['policy'] for r in results))
+    if len(set(r.get('sensor', 'camera') for r in results)) > 1:
+        return plot_sensors(results, path.with_name('sensor_comparison.png'))
     fig, axes = plt.subplots(1, 2, figsize=(13, 4.2))
     width = .8/len(policies)
     for i, policy in enumerate(policies):
@@ -286,6 +323,37 @@ def plot(results, path):
     plt.close(fig)
 
 
+SENSOR_COLOURS = dict(camera='#4c5a6b', radar='#c2410c', radar_static='#e8a07a', radar_wall='#b9b2a6')
+
+
+def plot_sensors(results, path):
+    """Grouped bars per scenario: direct (solid) + neighbour (light) airflow share for each sensor."""
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    keys = list(dict.fromkeys((r['scenario'], r['policy']) for r in results))
+    sensors = list(dict.fromkeys(r['sensor'] for r in results))
+    fig, ax = plt.subplots(figsize=(11, 4))
+    width = .8/len(sensors)
+    for i, sensor in enumerate(sensors):
+        rs = {(r['scenario'], r['policy']): r for r in results if r['sensor'] == sensor}
+        xs = [j+i*width for j in range(len(keys))]
+        served = [rs[k]['served'] for k in keys]
+        beside = [rs[k]['beside'] for k in keys]
+        colour = SENSOR_COLOURS.get(sensor, '#888888')
+        ax.bar(xs, served, width*.92, color=colour, label=sensor)
+        ax.bar(xs, beside, width*.92, bottom=served, color=colour, alpha=.35)
+    ax.set_xticks([j+.4-width/2 for j in range(len(keys))], [k[0] for k in keys])
+    ax.set_ylim(0, 1)
+    ax.set_ylabel('person-time with airflow')
+    ax.set_title('solid: own sector open, light: neighbour only', fontsize=9, loc='left')
+    ax.spines[['top', 'right']].set_visible(False)
+    ax.legend(loc='upper center', bbox_to_anchor=(.5, 1.12), ncol=len(sensors), frameon=False, fontsize=9)
+    fig.tight_layout()
+    fig.savefig(path, dpi=160)
+    plt.close(fig)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--scenario', nargs='+', default=list(SCENARIOS), choices=list(SCENARIOS))
@@ -295,12 +363,15 @@ def main():
     parser.add_argument('--seeds', type=int, default=3)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--plot', action='store_true')
+    parser.add_argument('--sensor', nargs='+', default=['camera'], choices=list(SENSORS),
+                        help='Observation model(s); radar values are assumptions (docs/specs/radar-input.md)')
     args = parser.parse_args()
     results = []
     for scenario in args.scenario:
-        for policy in args.policy:
-            runs = [run(scenario, policy, fps=args.fps, infer_ms=args.infer_ms, seed=s) for s in range(args.seeds)]
-            merged = dict(scenario=scenario, policy=policy)
+        for policy, sensor in itertools.product(args.policy, args.sensor):
+            runs = [run(scenario, policy, fps=args.fps, infer_ms=args.infer_ms, seed=s, sensor=sensor)
+                    for s in range(args.seeds)]
+            merged = dict(scenario=scenario, policy=policy, sensor=sensor)
             for key in runs[0]:
                 if key in merged:
                     continue
@@ -316,7 +387,8 @@ def main():
         args.output.mkdir(parents=True, exist_ok=True)
         (args.output/'results.json').write_text(json.dumps(dict(
             scenarios={k: v['note'] for k, v in SCENARIOS.items() if k in args.scenario},
-            fps=args.fps, infer_ms=args.infer_ms, seeds=args.seeds, results=results), indent=2))
+            fps=args.fps, infer_ms=args.infer_ms, seeds=args.seeds, sensors=args.sensor,
+            sensor_models={k: SENSORS[k] for k in args.sensor}, results=results), indent=2))
         (args.output/'results.md').write_text(table+'\n')
         if args.plot:
             plot(results, args.output/'policy_comparison.png')
