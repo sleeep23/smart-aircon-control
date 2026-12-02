@@ -10,7 +10,7 @@ USB 카메라 ─▶ 노트북 (aircon-web: 비전 → 구역 정책 → 스케�
 
 - 기본값은 dry-run입니다. 시리얼 포트를 열지 않습니다.
 - 실제 출력은 `--enable-hardware --bench-servo-only`를 명시하고, 측정한 보정값이 있으며, **L1 한 채널만** 매핑된 상태의 **웹 수동 모드**에서만 허용합니다.
-- 카메라 연동 실행은 계속 전 채널 dry-run입니다. 카메라로 실제 루버를 움직이는 것은 팬 인터록과 6채널 보정을 마친 뒤 별도로 결정할 단계입니다.
+- 카메라로 실제 루버를 움직이려면 매핑한 루버를 모두 보정하고 `--enable-hardware --live-actuation`을 씁니다. 순서는 [live-actuation.md](live-actuation.md)를 따릅니다.
 
 ## 1. 펌웨어 올리기
 

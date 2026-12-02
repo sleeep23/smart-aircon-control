@@ -1,0 +1,17 @@
+{
+  "i2c_address": 64,
+  "reference_clock_speed_hz": 25000000,
+  "frame_width_us": 20000,
+  "min_pulse_us": 500,
+  "max_pulse_us": 2500,
+  "max_simultaneous_moves": 2,
+  "calibration_verified": false,
+  "louvers": {
+    "L1": {"channel": 0, "points": null},
+    "L2": {"channel": 1, "points": null},
+    "L3": {"channel": 2, "points": null},
+    "L4": {"channel": 3, "points": null},
+    "L5": {"channel": 4, "points": null},
+    "L6": {"channel": 5, "points": null}
+  }
+}

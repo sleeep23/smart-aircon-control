@@ -16,6 +16,7 @@ from .log_storage import LogPolicy, MIB
 from .local_config import resolve_web_port
 from .gpio_adapter import DEFAULT_GPIO_CONFIG
 from .arduino_bridge import DEFAULT_ARDUINO_CONFIG
+from .pca_servo import DEFAULT_PCA_SERVO_CONFIG
 from .instance_lock import single_instance
 from .algorithms import add_algorithm_arguments, algorithm_from_args
 from .privacy import DEFAULT_PREVIEW, PREVIEW_MODES
@@ -171,12 +172,18 @@ def _main():
     parser.add_argument('--louver-config', type=Path, default=DEFAULT_CONFIG)
     parser.add_argument('--scheduler-config', type=Path, default=DEFAULT_SCHEDULER_CONFIG)
     parser.add_argument('--pca-config', type=Path, default=DEFAULT_PCA_CONFIG)
-    parser.add_argument('--backend', choices=['pca9685', 'gpio', 'arduino'], default='pca9685')
+    parser.add_argument('--backend', choices=['pca9685', 'gpio', 'arduino', 'pi-pca9685'], default='pca9685',
+                        help='pi-pca9685: Pi + PCA9685 board (recommended on Pi 4); pca9685: legacy dry-run planner')
     parser.add_argument('--gpio-config', type=Path, default=DEFAULT_GPIO_CONFIG)
     parser.add_argument('--arduino-config', type=Path, default=DEFAULT_ARDUINO_CONFIG)
+    parser.add_argument('--pca-servo-config', type=Path, default=DEFAULT_PCA_SERVO_CONFIG,
+                        help='Channel map and measured pulses for --backend pi-pca9685')
     parser.add_argument('--serial-port', help='Arduino serial device, e.g. /dev/cu.usbmodem1101 or COM3')
     parser.add_argument('--enable-hardware', action='store_true')
-    parser.add_argument('--bench-servo-only', action='store_true', help='Confirm a single detached servo, no fan/louver load')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--bench-servo-only', action='store_true', help='Confirm a single detached servo, no fan/louver load')
+    scope.add_argument('--live-actuation', action='store_true',
+                       help='Drive every mapped, calibrated louver from manual web and camera auto mode')
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--picamera', action='store_true')
     source.add_argument('--camera', type=int, metavar='INDEX', help='Laptop/USB camera via OpenCV (Pi-less)')
@@ -208,8 +215,10 @@ def _main():
     if radar != (args.algorithm == 'radar_v2'):
         parser.error('Radar sources and --algorithm radar_v2 go together')
     vision = args.picamera or args.video is not None or args.camera is not None or thermal or radar
-    if vision and args.enable_hardware:
-        parser.error('Camera integration is dry-run only; remove --enable-hardware')
+    if vision and args.enable_hardware and not args.live_actuation:
+        parser.error('Camera-driven output needs --live-actuation (--bench-servo-only is manual-only)')
+    if (args.bench_servo_only or args.live_actuation) and not args.enable_hardware:
+        parser.error('--bench-servo-only/--live-actuation only apply with --enable-hardware')
     controller_class, extra = ManualController, {}
     if vision:
         from .live import LiveController
@@ -244,7 +253,9 @@ def _main():
         args.log_dir or Path('runs')/datetime.now().strftime('manual_%Y%m%d_%H%M%S_%f'),
         backend=args.backend, gpio_config=json.loads(args.gpio_config.read_text()),
         arduino_config=json.loads(args.arduino_config.read_text()), serial_port=args.serial_port,
-        enable_hardware=args.enable_hardware, bench_servo_only=args.bench_servo_only, log_policy=log_policy, **extra)
+        pca_servo_config=json.loads(args.pca_servo_config.read_text()),
+        enable_hardware=args.enable_hardware, bench_servo_only=args.bench_servo_only,
+        live_actuation=args.live_actuation, log_policy=log_policy, **extra)
     try:
         server = make_server(controller, args.port)
     except Exception:
@@ -252,7 +263,8 @@ def _main():
         raise
     try:
         controller.start()
-        mode = f'{args.backend.upper()} BENCH OUTPUT ENABLED' if args.enable_hardware else 'DRY RUN'
+        mode = (f'{args.backend.upper()} {"LIVE" if args.live_actuation else "BENCH"} OUTPUT ENABLED'
+                if args.enable_hardware else 'DRY RUN')
         print(f'Louver console: http://127.0.0.1:{server.server_port} ({mode})', flush=True)
         server.serve_forever()
     except KeyboardInterrupt:

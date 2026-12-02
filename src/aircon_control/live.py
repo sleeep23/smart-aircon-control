@@ -1,4 +1,4 @@
-"""Shared latest-frame camera, inference and web preview; strictly dry-run."""
+"""Shared latest-frame camera, inference and web preview; dry-run unless --live-actuation."""
 import copy
 import threading
 import time
@@ -13,8 +13,8 @@ from .vision_freshness import freshness_state
 class LiveController(ManualController):
     def __init__(self, *args, source_factory, algorithm, origin=(.5, .5), offset_deg=0,
                  preview=DEFAULT_PREVIEW, sensor='rgb', **kwargs):
-        if kwargs.get('enable_hardware'):
-            raise ValueError('Vision console supports dry-run only')
+        if kwargs.get('enable_hardware') and not kwargs.get('live_actuation'):
+            raise ValueError('Camera-driven output needs live actuation (bench mode is manual-only)')
         self.preview = check_preview_mode(preview)
         self.sensor = sensor
         super().__init__(*args, **kwargs)

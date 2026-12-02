@@ -10,6 +10,27 @@ from .louver import DEFAULT_CONFIG, LOUVERS, number, validate_config
 
 
 DEFAULT_GPIO_CONFIG = Path(__file__).with_name('gpio_config.json')
+# Raspberry Pi 5 (RP1), Pi 4 (BCM2711), Pi 3/Zero 2 (BCM2835) header GPIO controllers.
+GPIO_CHIP_LABELS = ('pinctrl-rp1', 'pinctrl-bcm2711', 'pinctrl-bcm2835')
+# bench: one detached servo (L1) from the manual web page only.
+# live:  every mapped, calibrated louver, from manual web or the camera pipeline.
+ACTUATION_SCOPES = ('bench', 'live')
+
+
+def physical_louvers(config, scope):
+    """Louvers a hardware backend may drive in ``scope``; raises if the map does not fit."""
+    if scope not in ACTUATION_SCOPES:
+        raise ValueError('Unknown actuation scope')
+    if config['calibration_verified'] is not True:
+        raise ValueError('Hardware requires verified measured calibration')
+    mapped = [name for name in LOUVERS if config['louvers'][name] is not None]
+    if scope == 'bench' and mapped != ['L1']:
+        raise ValueError('Bench output is restricted to L1 (L2..L6 must be null)')
+    if not mapped:
+        raise ValueError('Live output needs at least one mapped louver')
+    if any(not config['louvers'][name]['points'] for name in mapped):
+        raise ValueError('Every mapped louver needs measured calibration points')
+    return tuple(mapped)
 
 
 def validate_gpio(config):
@@ -72,12 +93,12 @@ def validate_servo_map(config, *, fields, pin_field, pin_range):
 
 class GpioServoBackend:
     """Direct lgpio PWM; no gpiozero chip rewriting or startup position pulse."""
-    def __init__(self, config, *, enable_hardware=False):
+    def __init__(self, config, *, enable_hardware=False, scope='bench'):
         validate_gpio(config)
         if enable_hardware is not True or not config['calibration_verified']:
             raise ValueError('Explicit enable and measured GPIO calibration required')
-        if config['louvers']['L1'] is None or any(config['louvers'][n] is not None for n in LOUVERS[1:]):
-            raise ValueError('Physical GPIO output is restricted to L1')
+        self.louvers = physical_louvers(config, scope)
+        self.pins = {config['louvers'][name]['bcm_pin'] for name in self.louvers}
         import lgpio
         self.gpio = lgpio
         self.config = copy.deepcopy(config)
@@ -96,22 +117,22 @@ class GpioServoBackend:
                     continue
                 try:
                     info = lgpio.gpio_get_chip_info(handle)
-                    if info[3] == 'pinctrl-rp1':
+                    if info[3] in GPIO_CHIP_LABELS:
                         matches.append((chip, handle))
                         handle = None
                 finally:
                     if handle is not None:
                         lgpio.gpiochip_close(handle)
             if len(matches) != 1:
-                raise ValueError('Expected one accessible pinctrl-rp1 GPIO chip; configure gpiochip explicitly')
+                raise ValueError('Expected one accessible Raspberry Pi header GPIO chip '
+                                 f'({", ".join(GPIO_CHIP_LABELS)}); configure gpiochip explicitly')
             self.chip, self.handle = matches.pop()
         finally:
             for _, handle in matches:
                 lgpio.gpiochip_close(handle)
 
     def write(self, pin, pulse_us):
-        item = self.config['louvers']['L1']
-        if (self.handle is None or pin != item['bcm_pin'] or not number(pulse_us)
+        if (self.handle is None or pin not in self.pins or not number(pulse_us)
                 or not self.config['min_pulse_us'] <= pulse_us <= self.config['max_pulse_us']):
             raise ValueError('Invalid GPIO pulse output')
         if pin not in self.claimed:
@@ -144,16 +165,16 @@ class GpioAdapter:
     def validate(config):
         validate_gpio(config)
 
-    def __init__(self, louver_config, gpio_config, *, backend=None):
+    def __init__(self, louver_config, gpio_config, *, backend=None, scope='bench'):
         validate_config(louver_config)
         self.validate(gpio_config)
         self.louver, self.config = copy.deepcopy(louver_config), copy.deepcopy(gpio_config)
         self.backend = backend
-        if backend is not None and (gpio_config['louvers']['L1'] is None or any(
-                gpio_config['louvers'][name] is not None for name in LOUVERS[1:])):
-            raise ValueError('Physical GPIO output is restricted to L1')
-        if backend is not None and not gpio_config['calibration_verified']:
-            raise ValueError('Hardware requires verified measured calibration')
+        self.scope = scope
+        if scope not in ACTUATION_SCOPES:
+            raise ValueError('Unknown actuation scope')
+        if backend is not None:
+            physical_louvers(gpio_config, scope)
         for i, name in enumerate(LOUVERS):
             item = gpio_config['louvers'][name]
             if item and item['points']:
@@ -162,6 +183,16 @@ class GpioAdapter:
         self.last_sequence, self.last_time, self.busy_until = 0, -1., -1.
         self.session = None
         self.config_hash = hashlib.sha256(json.dumps(louver_config, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+    def _authorized(self, event):
+        """Bench: manual web only. Live: manual web or camera, with the live scope stamped by the controller."""
+        if (event.get('dry_run') is not False or event.get('actuation_permitted') is not True
+                or event.get('fan_stop_required') is not True
+                or event.get('actuation_scope', 'bench') != self.scope):
+            return False
+        if self.scope == 'bench':
+            return event.get('source_mode') == 'manual_web' and event.get('bench_servo_only') is True
+        return event.get('source_mode') in ('manual_web', 'live_camera')
 
     def consume(self, event, *, now_s=None):
         seq, now, session = event.get('event_sequence'), event.get('scheduler_time_s'), event.get('session_id')
@@ -211,11 +242,8 @@ class GpioAdapter:
             record['status'] = ('blocked_missing_calibration' if record['missing_calibration'] else
                                 'would_write' if record['operations'] else 'simulated_unmapped')
             if self.backend is not None and record['operations']:
-                if (event.get('dry_run') is not False or event.get('actuation_permitted') is not True
-                    or event.get('source_mode') != 'manual_web' or event.get('bench_servo_only') is not True
-                    or event.get('fan_stop_required') is not True or not number(now_s) or not now <= now_s < ready
-                    or record['missing_calibration']):
-                    raise ValueError('GPIO hardware event not authorized, fresh, or calibrated')
+                if not self._authorized(event) or not number(now_s) or not now <= now_s < ready or record['missing_calibration']:
+                    raise ValueError('Hardware event not authorized, fresh, or calibrated')
                 try:
                     for op in record['operations']:
                         self.backend.write(op[self.pin_field], op['pulse_us'])

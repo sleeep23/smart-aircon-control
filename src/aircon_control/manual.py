@@ -1,4 +1,4 @@
-"""Single-owner manual service; dry-run default, explicit detached-servo GPIO mode."""
+"""Single-owner louver service; dry-run default, explicit bench (L1) or live (all calibrated) output."""
 import copy
 from collections import deque
 from datetime import datetime, timezone
@@ -10,36 +10,44 @@ from .louver import LOUVERS, LouverCommandBuilder, number
 from .scheduler import LouverScheduler
 from .log_storage import LogStore
 from .hardware_adapter import HardwareAdapter
-from .gpio_adapter import DEFAULT_GPIO_CONFIG, GpioAdapter, GpioServoBackend
+from .gpio_adapter import DEFAULT_GPIO_CONFIG, GpioAdapter, GpioServoBackend, physical_louvers
 from .arduino_bridge import DEFAULT_ARDUINO_CONFIG, ArduinoAdapter, ArduinoSerialBackend
+from .pca_servo import DEFAULT_PCA_SERVO_CONFIG, PcaServoAdapter, PcaServoBackend
+
+# Backends that take a per-louver {pin, points} servo map and can drive hardware.
+SERVO_BACKENDS = {'gpio': 'bcm_pin', 'arduino': 'pin', 'pi-pca9685': 'channel'}
 
 
 class ManualController:
     def __init__(self, louver_config, scheduler_config, pca_config, log_dir, *,
                  backend='pca9685', gpio_config=None, enable_hardware=False, bench_servo_only=False, log_policy=None,
-                 arduino_config=None, serial_port=None):
+                 arduino_config=None, serial_port=None, live_actuation=False, pca_servo_config=None):
         self.builder = LouverCommandBuilder(louver_config)
         self.scheduler = LouverScheduler(scheduler_config, louver_config)
-        if backend not in ('pca9685', 'gpio', 'arduino'):
+        if backend not in ('pca9685', *SERVO_BACKENDS):
             raise ValueError('Unknown output backend')
-        if enable_hardware and (backend not in ('gpio', 'arduino') or not bench_servo_only):
-            raise ValueError('Physical output currently supports explicit GPIO/Arduino bench-servo mode only')
+        if bench_servo_only and live_actuation:
+            raise ValueError('Choose bench-servo-only or live-actuation, not both')
+        if enable_hardware and (backend not in SERVO_BACKENDS or not (bench_servo_only or live_actuation)):
+            raise ValueError('Physical output needs a gpio, arduino or pi-pca9685 backend '
+                             'and --bench-servo-only or --live-actuation')
         self.backend_name = backend
         self.serial_port = serial_port
-        # Direct-PWM output map (Pi GPIO or Arduino); same schema apart from the pin field.
+        self.scope = 'live' if live_actuation else 'bench'
+        # Direct-pulse output map (Pi GPIO, Arduino, PCA9685); same schema apart from the pin field.
+        self.pin_field = SERVO_BACKENDS.get(backend, 'bcm_pin')
         if backend == 'arduino':
             self.gpio_config = arduino_config or json.loads(DEFAULT_ARDUINO_CONFIG.read_text())
-            self.pin_field = 'pin'
-            self.adapter = ArduinoAdapter(louver_config, self.gpio_config)
+            self.adapter = ArduinoAdapter(louver_config, self.gpio_config, scope=self.scope)
+        elif backend == 'pi-pca9685':
+            self.gpio_config = pca_servo_config or json.loads(DEFAULT_PCA_SERVO_CONFIG.read_text())
+            self.adapter = PcaServoAdapter(louver_config, self.gpio_config, scope=self.scope)
         else:
             self.gpio_config = gpio_config or json.loads(DEFAULT_GPIO_CONFIG.read_text())
-            self.pin_field = 'bcm_pin'
-            self.adapter = (GpioAdapter(louver_config, self.gpio_config) if backend == 'gpio'
+            self.adapter = (GpioAdapter(louver_config, self.gpio_config, scope=self.scope) if backend == 'gpio'
                             else HardwareAdapter(louver_config, pca_config))
-        if enable_hardware and (not self.gpio_config['calibration_verified'] or
-                self.gpio_config['louvers']['L1'] is None or
-                any(self.gpio_config['louvers'][name] is not None for name in LOUVERS[1:])):
-            raise ValueError('Bench mode requires measured calibration and only L1 configured')
+        # Raises unless the calibrated map fits the scope (bench: L1 only; live: every mapped louver).
+        self.physical = set(physical_louvers(self.gpio_config, self.scope)) if enable_hardware else set()
         self.enable_hardware = enable_hardware
         self.gpio_backend = None
         self.lock = threading.RLock()
@@ -59,7 +67,7 @@ class ManualController:
         try:
             for name, config in [('louver', louver_config), ('scheduler', scheduler_config), ('pca', pca_config)]:
                 self.logs.snapshot(f'{name}_config_used.json', config)
-            if backend in ('gpio', 'arduino'):
+            if backend in SERVO_BACKENDS:
                 self.logs.snapshot(f'{backend}_config_used.json', self.gpio_config)
         except Exception:
             self.logs.close()
@@ -106,7 +114,8 @@ class ManualController:
         for event in events:
             event = copy.deepcopy(event)
             if self.gpio_backend is not None:
-                event.update(dry_run=False, actuation_permitted=True, bench_servo_only=True)
+                event.update(dry_run=False, actuation_permitted=True,
+                             bench_servo_only=self.scope == 'bench', actuation_scope=self.scope)
             record = (self.adapter.consume(event, now_s=time.monotonic()) if self.gpio_backend is not None
                       else self.adapter.consume(event))
             self.logs.write('scheduled_events', event)
@@ -131,9 +140,13 @@ class ManualController:
 
     def start(self):
         if self.enable_hardware:
-            self.gpio_backend = (ArduinoSerialBackend(self.gpio_config, enable_hardware=True, port=self.serial_port)
-                                 if self.backend_name == 'arduino' else
-                                 GpioServoBackend(self.gpio_config, enable_hardware=True))
+            if self.backend_name == 'arduino':
+                self.gpio_backend = ArduinoSerialBackend(self.gpio_config, enable_hardware=True,
+                                                         port=self.serial_port, scope=self.scope)
+            elif self.backend_name == 'pi-pca9685':
+                self.gpio_backend = PcaServoBackend(self.gpio_config, enable_hardware=True, scope=self.scope)
+            else:
+                self.gpio_backend = GpioServoBackend(self.gpio_config, enable_hardware=True, scope=self.scope)
             self.adapter.backend = self.gpio_backend
         self.started = True
         self.thread.start()
@@ -161,14 +174,15 @@ class ManualController:
     def _louver_outputs(self):
         outputs = {}
         for name in LOUVERS:
-            item = self.gpio_config['louvers'][name] if self.backend_name in ('gpio', 'arduino') else None
-            physical = self.gpio_backend is not None and name == 'L1'
+            item = self.gpio_config['louvers'][name] if self.backend_name in SERVO_BACKENDS else None
+            physical = self.gpio_backend is not None and name in self.physical
             outputs[name] = dict(
                 output_mode='hardware' if physical else 'dry_run',
                 mapped=item is not None,
                 calibration_ready=bool(item and item['points'] and self.gpio_config['calibration_verified']),
                 bcm_pin=item['bcm_pin'] if item and self.pin_field == 'bcm_pin' else None,
                 arduino_pin=item['pin'] if item and self.pin_field == 'pin' else None,
+                pca_channel=item['channel'] if item and self.pin_field == 'channel' else None,
                 position_feedback=False,
                 status=('hardware_ready_no_feedback' if physical else
                         'blocked_missing_calibration' if item and not (item['points'] and self.gpio_config['calibration_verified']) else 'dry_run'),
@@ -186,6 +200,8 @@ class ManualController:
                      else 'settling' if active else 'ready_estimate')
             return dict(control_mode='manual', dry_run=self.gpio_backend is None,
                 hardware_enabled=self.gpio_backend is not None, output_backend=self.backend_name,
+                actuation_scope=self.scope if self.gpio_backend is not None else None,
+                direction_mapping_calibrated=self.builder.config['direction_mapping_calibrated'],
                 available_louvers=list(LOUVERS),
                 louver_outputs=self._louver_outputs(),
                 target=copy.deepcopy(self.target),

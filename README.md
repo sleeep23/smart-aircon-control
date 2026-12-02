@@ -47,7 +47,7 @@ ssh -N -T \
 - **실시간 모니터링:** 카메라 영상, 감지 영역·선택 구역, 루버별 목표각과 스케줄러 상태를 확인합니다.
 - **수동 제어:** 루버와 각도를 선택한 뒤 **각도 적용**을 누릅니다. 화면 탭 이동만으로 제어 모드가 바뀌지는 않습니다.
 
-카메라 통합 실행은 **dry-run**이며 실제 모터로 출력하지 않습니다. 정착 각도는 시간 기반 추정값입니다.
+카메라 통합 실행은 기본 **dry-run**입니다. 보정을 마친 뒤 `--enable-hardware --live-actuation`으로 실제 루버를 움직입니다([실제 루버 구동과 측정 시험](docs/live-actuation.md)). 정착 각도는 시간 기반 추정값입니다.
 
 종료할 때는 Pi 서버 터미널과 노트북 터널 터미널에서 각각 **Ctrl+C**를 누릅니다.
 
@@ -61,6 +61,7 @@ ssh -N -T \
 
 - [최초 설정·코드 교체·로컬 영상 테스트](docs/setup.md)
 - [화면·로그·중복 실행 상세](docs/live-console.md)
+- [실제 루버 구동·보정·측정 시험 (조립 당일 순서)](docs/live-actuation.md) — `--live-actuation`, `--backend pi-pca9685`, `aircon-calibrate`, `aircon-trial`
 - [GPIO 단독 서보 시험과 보정](docs/gpio-bench.md)
 - [Arduino 연결: Pi 없이 노트북 + Arduino로 실행](docs/arduino.md) — `--camera`, `--backend arduino`
 - [YOLO26n 파인튜닝·최종 테스트·카메라 연결](docs/yolo26-cap.md)

@@ -2,9 +2,9 @@
 
 Replaces the Pi's GPIO pins with an Arduino over USB serial. Importing this module
 or running dry-run never opens a serial port. The safety envelope is the same as
-the Pi GPIO bench mode (``gpio_adapter``): explicit ``--enable-hardware
---bench-servo-only``, measured calibration, only L1 physically mapped, manual web
-source only. Camera-driven actuation stays dry-run.
+the Pi GPIO backend (``gpio_adapter``): explicit ``--enable-hardware`` plus either
+``--bench-servo-only`` (L1 only, manual web) or ``--live-actuation`` (every mapped,
+calibrated louver, manual web or camera), and measured calibration.
 
 Line protocol (ASCII, ``\\n``-terminated, 115200 baud) — see
 ``firmware/aircon_servo_bridge/aircon_servo_bridge.ino``:
@@ -22,8 +22,8 @@ import threading
 import time
 from pathlib import Path
 
-from .gpio_adapter import GpioAdapter, validate_servo_map
-from .louver import LOUVERS, number
+from .gpio_adapter import GpioAdapter, physical_louvers, validate_servo_map
+from .louver import number
 
 DEFAULT_ARDUINO_CONFIG = Path(__file__).with_name('arduino_config.json')
 PROTOCOL = 'AIRCON-SERVO'
@@ -52,12 +52,12 @@ class ArduinoAdapter(GpioAdapter):
 
 class ArduinoSerialBackend:
     def __init__(self, config, *, enable_hardware=False, port=None, serial_factory=None,
-                 boot_wait_s=2., reply_timeout_s=.5):
+                 boot_wait_s=2., reply_timeout_s=.5, scope='bench'):
         validate_arduino(config)
         if enable_hardware is not True or not config['calibration_verified']:
             raise ValueError('Explicit enable and measured Arduino calibration required')
-        if config['louvers']['L1'] is None or any(config['louvers'][n] is not None for n in LOUVERS[1:]):
-            raise ValueError('Physical Arduino output is restricted to L1')
+        self.louvers = physical_louvers(config, scope)
+        self.pins = {config['louvers'][name]['pin'] for name in self.louvers}
         self.config = copy.deepcopy(config)
         port = port or config['serial_port']
         if not port:
@@ -119,8 +119,7 @@ class ArduinoSerialBackend:
                 return
 
     def write(self, pin, pulse_us):
-        item = self.config['louvers']['L1']
-        if (self.stop.is_set() or pin != item['pin'] or not number(pulse_us)
+        if (self.stop.is_set() or pin not in self.pins or not number(pulse_us)
                 or not self.config['min_pulse_us'] <= pulse_us <= self.config['max_pulse_us']):
             raise ValueError('Invalid Arduino pulse output')
         if self.error is not None:
