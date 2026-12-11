@@ -39,7 +39,7 @@ aircon-web --backend gpio --gpio-config /path/to/measured-gpio-config.json \
 
 `louver_outputs`는 채널마다 `output_mode`, `mapped`, `calibration_ready`, `bcm_pin`, `position_feedback: false`, `last_result`를 제공한다. 배치 로그의 `channel_results`는 채널별 모의 여부·목표각·출력 요청 결과를 기록한다. L1 실출력과 L2 모의 처리가 한 배치에 있어도 구분한다. `writes_performed`는 API 호출 성공 건수이며 위치 도달 확인이 아니다. 정착 각도는 모든 채널에서 추정값이다.
 
-L1도 기본은 모의 실행·보정 대기다. 카메라 통합 실행은 계속 전 채널 dry-run이며, L1 실제 출력은 보정된 별도 수동 bench 실행에서만 허용한다.
+L1도 기본은 모의 실행·보정 대기다. bench 모드는 보정된 L1 수동 출력만 허용한다. 여러 루버와 카메라 자동 구동은 `--live-actuation`([live-actuation.md](live-actuation.md))을 쓴다. Pi 4(`pinctrl-bcm2711`)와 Pi 3(`pinctrl-bcm2835`) 칩도 자동 탐색한다. 다만 서보 6개를 핀으로 직접 돌리면 소프트웨어 PWM이라 떨리므로 Pi 4에서는 `--backend pi-pca9685`를 권장한다.
 
 현재 실제 활성화는 웹 수동 모드에만 허용한다. 프로세스가 내부 생성한 배치에 runtime 권한을 붙여 어댑터로 보내며, 녹화 JSON을 파일에서 실제 출력으로 재생하는 CLI는 제공하지 않는다. API의 각도 입력은 하드웨어 enable을 바꿀 수 없다. 프로그램 예외·정상 종료에서 PWM 자원을 해제하며, 신호 중단이 기구의 원점 복귀를 보장하지는 않는다. 종료는 먼저 idle 복귀를 추정 대기한 뒤 신호를 해제한다. 탭 소실의 1.5초 lease와 독립 스케줄러는 전체 OS·전원 장애를 처리하는 하드웨어 워치독이 아니다.
 

@@ -70,9 +70,9 @@ def calibrated(**overrides):
     return config
 
 
-def backend(fake, config=None):
+def backend(fake, config=None, scope='bench'):
     return ArduinoSerialBackend(config or calibrated(), enable_hardware=True, serial_factory=lambda: fake,
-                                boot_wait_s=0, reply_timeout_s=.05)
+                                boot_wait_s=0, reply_timeout_s=.05, scope=scope)
 
 
 class ConfigTests(unittest.TestCase):
@@ -137,7 +137,7 @@ class ManualArduinoTests(unittest.TestCase):
         fake = FakeArduino()
         with tempfile.TemporaryDirectory() as tmp:
             with patch('aircon_control.manual.ArduinoSerialBackend',
-                       lambda config, enable_hardware, port: backend(fake, config)):
+                       lambda config, enable_hardware, port, scope: backend(fake, config, scope)):
                 controller = ManualController(
                     json.loads(DEFAULT_CONFIG.read_text()), json.loads(DEFAULT_SCHEDULER_CONFIG.read_text()),
                     json.loads(DEFAULT_PCA_CONFIG.read_text()), Path(tmp)/'logs', backend='arduino',

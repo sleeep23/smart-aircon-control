@@ -1,6 +1,6 @@
 # 실제 모터 연결까지 남은 단계
 
-기본 웹과 파이프라인의 `dry_run`에서는 모터가 움직이지 않는다. GPIO 직접 연결 서보 한 개는 별도 [bench 모드](gpio-bench.md)를 제공한다. PCA9685와 자동 카메라 경로는 여전히 dry-run이다.
+기본 웹과 파이프라인의 `dry_run`에서는 모터가 움직이지 않는다. 서보 한 개는 [bench 모드](gpio-bench.md), 보정된 전체 루버와 카메라 자동 구동은 [live 모드](live-actuation.md)(`--live-actuation`, GPIO·Arduino·Pi+PCA9685 `pi-pca9685`)를 쓴다. 아래 목록 중 팬 정지 확인 콜백과 하드웨어 워치독은 아직 없다. 구형 `pca9685` 백엔드(`HardwareAdapter`)는 계속 dry-run 계획기다.
 
 1. Pi에서 PCA9685 I2C 인식·별도 서보 전원·공통 기준 전위·출력 차단 경로를 확인한다.
 2. 서보 한 개로 닫힘·최대각·방향을 측정하고 각 루버의 채널/펄스 보정표를 채운다.

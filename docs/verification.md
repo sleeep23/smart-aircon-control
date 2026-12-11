@@ -1,5 +1,14 @@
 # 검증 기록
 
+## 카메라 자동 실출력(live)·Pi 4·PCA9685·보정/시험 도구 — 2026-12-02
+
+- Mac Python 3.13에서 전체 테스트 207개 통과(기존 193 + 신규 14).
+- live 범위: 보정된 모든 매핑 루버를 웹 수동과 카메라 자동 모드에서 구동. 마커 영상 → RedCap → 스케줄러 → 가짜 PCA 백엔드까지 실제 펄스(60° → 1800 µs) 기록을 확인했다. bench 어댑터는 카메라 이벤트를 계속 거부한다.
+- Pi 4 GPIO 칩 라벨(`pinctrl-bcm2711`) 탐색을 가짜 lgpio로 확인했다.
+- PCA9685 서보 백엔드: 실제 설정 주파수 기준 펄스→duty 변환, 미매핑 채널·범위 밖 펄스 거부, 종료 시 duty 0과 deinit을 가짜 보드로 확인했다.
+- `aircon-trial`을 dry-run 웹 서버에 붙여 HTTP 폴링·CSV·요약 생성을 확인했다. `aircon-calibrate`는 가짜 보드로 확인했다.
+- 실제 Pi 4, PCA9685, Arduino 보드, 서보, I2C에서는 실행하지 않았다. 실기 확인은 [live-actuation.md](live-actuation.md) 순서로 한다.
+
 ## YOLO26n 학습·검출 연결 — 2026-11-10
 
 - Windows Python 3.12.2에서 관련 테스트 48개 통과: YOLO 어댑터 6, 학습·데이터 검증 7,

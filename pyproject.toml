@@ -27,6 +27,8 @@ aircon-train = "aircon_control.training:main"
 aircon-eval = "aircon_control.simulate:main"
 aircon-thermal = "aircon_control.thermal:main"
 aircon-demo = "aircon_control.demo:main"
+aircon-trial = "aircon_control.trial:main"
+aircon-calibrate = "aircon_control.calibrate:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
