@@ -34,4 +34,4 @@ aircon-calibrate = "aircon_control.calibrate:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-aircon_control = ["*.json", "web/*.html", "web/*.css", "web/*.js", "web/assets/*.js", "web/assets/*.css"]
+aircon_control = ["*.json", "web/*.html", "web/*.css", "web/*.js", "web/assets/*.js", "web/assets/*.css", "web/calibration/*.html", "web/calibration/*.js", "web/calibration/*.css"]

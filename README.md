@@ -6,6 +6,29 @@ Pi 카메라 영상과 표식 인식, 구역 선택, 6개 루버 목표각·스�
 train 6개·val 2개·test 2개 영상을 준비하고 파인튜닝하세요. 아직 학습을 실행하지 않았다면 `best.pt`는 없습니다.
 기존 색상 검출 비교는 `--algorithm red_cap`으로 명시적으로 선택합니다.
 
+## RGB + 열화상 통합 제어 v3
+
+기존 명령과 기본 알고리즘은 유지됩니다. `--algorithm yolo26n_thermal_v3`만 인원수에 따라 대기 → 1인 직접 송풍 → 다인 온도·대기 배분 → 전체 확산 송풍을 자동 전환합니다. 확정/가림 유지 중인 ID를 세며, 다인 1~4개 점유 구역에서는 최대 2곳, 5~6개 점유 구역에서는 전체 확산을 선택합니다.
+
+준비물: Python 3.11 이상, RGB 카메라, 학습한 `best.pt`, 온도 수치를 보내는 MLX90640 + ESP32/RP2040 등의 USB 스트리머. 열화상은 `T,` 뒤에 24×32개의 섭씨 값을 행 우선으로 보내는 기존 프로토콜(460800 baud)을 사용합니다. 설치는 `python -m pip install -e ".[vision,yolo,arduino]"`입니다. Pi 카메라는 기존 Picamera2 환경을 사용합니다.
+
+```bash
+# 기존 기능
+aircon-web --camera 0 --algorithm yolo26n_v2 --strategy direct
+
+# 수동 클릭 좌표 보정: 출력된 URL(기본 http://127.0.0.1:8081)을 브라우저에서 열기
+aircon-calibrate --camera 0 --thermal-serial /dev/ttyACM0 --output calibration.json
+
+# 통합 정책: 시작 후 웹 상단에서 자동 모드로 전환
+aircon-web --camera 0 --thermal-serial /dev/ttyACM0 --algorithm yolo26n_thermal_v3 --fusion-calibration calibration.json --allocation-interval-s 30 --min-airflow-s 30 --wait-scale-s 60
+```
+
+보정 화면에서 **프레임 정지 → RGB 점 → 같은 열화상 점** 순서로 최소 4쌍(6쌍 이상 권장)을 넓게 찍고, 변환 계산·겹쳐보기·오차를 확인한 뒤 JSON을 저장합니다. 취소·개별 삭제·초기화·JSON 불러오기·확대를 지원하며 좌표는 원본 해상도로 저장됩니다. 두 카메라를 고정하고 실제 병몸통을 측정할 거리·높이·평면에서 보정하세요. 설치·거리·높이·렌즈·해상도가 달라지면 다시 보정해야 합니다. 이 파일은 기존 `--floor-calibration`이나 서보 각도 보정 파일과 별개입니다.
+
+1인 모드는 열화상과 보정 파일 없이도 동작합니다. 다인 온도 배분에서 보정 누락·센서 지연·영역 겹침 등으로 한 대상이라도 측정할 수 없으면 **배분을 중단하고 유휴 각도를 요청**합니다. 온도를 만들어 넣거나 다른 ID의 측정값을 재사용하지 않습니다. 기본 대표 온도는 원본 영역의 75백분위이며 ID별 EMA로 평활화합니다. 병뚜껑 검출 영역과 병몸통 측정 영역은 `--thermal-body-roi X Y W H`로 분리할 수 있습니다.
+
+열화상은 표면 온도이며 체온/공기 온도가 아닙니다. 평면 호모그래피와 호스트 수신 시각으로 근사하므로 시차·깊이·겹침이 큰 배치와 하드웨어 동기화가 필요한 용도에는 한계가 있습니다. 실시간 `--camera`/`--picamera` + `--thermal-serial`을 지원하며, 공통 촬영 시각이 없는 RGB/열화상 녹화 재생의 융합은 거부합니다. 기존 dry-run 기본값과 실출력 보정·활성화 제약은 동일합니다. [점수·옵션·로그·제한 상세](docs/fusion-v3.md)를 확인하세요.
+
 ## 실시간 카메라 실행과 노트북에서 보기
 
 코드·카메라 가상환경·Pi의 로컬 `.env`가 이미 설정된 환경을 기준으로 합니다. 아래 `YOUR_…`는 자리표시자이며, 기존 접속 정보로 바꿔 입력합니다. `YOUR_WEB_PORT`는 Pi의 `.env`에 설정된 웹 포트와 동일하게 사용합니다.
@@ -67,6 +90,7 @@ ssh -N -T \
 - [YOLO26n 파인튜닝·최종 테스트·카메라 연결](docs/yolo26-cap.md)
 - [오프라인 데모: 영상 → 구역 선정 → 루버 (Pi 없이)](docs/offline-demo.md) — `aircon-demo`
 - [알고리즘 v2: 다인 추적·쾌적 기반 조준·지연 최적화](docs/algorithm-v2.md) — `--algorithm yolo26n_v2`, `aircon-eval`, `aircon-thermal`
+- [RGB↔열화상 클릭 보정·통합 정책 v3](docs/fusion-v3.md) — `yolo26n_thermal_v3`, 온도·ID 대기 점수, 웹·로그 표시
 - [프라이버시: 영상 경계·미리보기 모드·열화상 단독 모드](docs/privacy.md) — `--preview`, `--algorithm thermal_v2`
 - [레이더 입력(LD2450)과 센서 비교 시뮬레이션 명세·결과](docs/specs/radar-input.md) — `--algorithm radar_v2`, `aircon-eval --sensor`
 - [아키텍처](docs/architecture.md) · [기여 규칙](CONTRIBUTING.md)

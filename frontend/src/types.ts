@@ -1,4 +1,13 @@
 export type Move = { louver: string; opening_deg: number }
+export type FusionDecision = {
+ policy: string; integrated_mode: string; person_count: number; occupied_sectors: string[]; active_sectors: string[];
+ reason: string; allocation_error: string | null; next_allocation_in_s: number; allocation_interval_s: number;
+ min_airflow_s: number; wait_scale_s: number; sector_scores: Record<string, number>; sector_oldest_wait_s: Record<string, number>;
+ thermal_sync?: {status: string; skew_s: number | null; error: string | null};
+ targets: {track_id: number; state: string; observed_sector: string | null; selected_sector: string | null;
+  temperature_c: number | null; temperature_status: string; wait_s: number; allocation_wait_s: number;
+  normalized_temperature: number | null; priority_score: number | null; receiving_airflow: boolean}[];
+}
 export type Command = { mode: string; louver_deg: number[]; target_louver: string | null; [key: string]: unknown }
 export type LogRow = { id: number; recorded_at: string; moves: Move[]; status: string; dry_run: boolean; writes_performed: number; source_mode: string; channel_results?: {louver: string; status: string; dry_run: boolean}[]; event?: unknown; adapter?: unknown }
 export type ControllerState = {
