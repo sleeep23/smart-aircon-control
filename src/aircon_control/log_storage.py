@@ -2,13 +2,15 @@
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-import fcntl
+from . import file_lock as fcntl
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import threading
 import time
+import tempfile
 
 MIB = 1024 * 1024
 STREAMS = ('decisions', 'scheduled_events', 'adapter_events', 'transmissions')
@@ -131,7 +133,14 @@ class LogStore:
                 for generation in range(self.policy.backups, -1, -1):
                     path = self._path(stream, generation)
                     if path.exists():
-                        handle = path.open('rb')
+                        if os.name == 'nt':
+                            # Windows cannot unlink an open log during rotation. Snapshot a
+                            # bounded generation while holding the same writer lock.
+                            handle = tempfile.SpooledTemporaryFile(max_size=MIB)
+                            with path.open('rb') as source:
+                                shutil.copyfileobj(source, handle)
+                        else:
+                            handle = path.open('rb')
                         size = handle.seek(0, 2)
                         handle.seek(0)
                         files.append((handle, size))
@@ -209,6 +218,12 @@ class LogStore:
             for created, folder, size in sorted(inactive):
                 expired = now-created > self.policy.retention_days*86400
                 if expired or total > self.policy.total_bytes or count > self.policy.max_sessions:
+                    if os.name == 'nt':
+                        # Root admission lock excludes other cleaners, and new stores
+                        # cannot reopen an existing session directory.
+                        for handle in held:
+                            if Path(handle.name).parent == folder:
+                                handle.close()
                     shutil.rmtree(folder)
                     total -= size
                     count -= 1

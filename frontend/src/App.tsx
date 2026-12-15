@@ -8,7 +8,8 @@ import { Input } from '@/components/ui/input'
 import { Slider } from '@/components/ui/slider'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import type { ControllerState, LogRow, Move } from './types'
+import type { ControllerState, FusionDecision, LogRow, Move } from './types'
+import FusionPanel from './components/FusionPanel'
 
 const names = Array.from({length: 6}, (_, i) => `L${i + 1}`)
 const degrees = (n: number | null | undefined) => n == null ? '—' : `${Number(n.toFixed(1))}°`
@@ -108,6 +109,7 @@ export default function App() {
  const s = state
  const vision = s?.vision
  const decision = vision?.decision
+ const physicalCount = names.filter(name => s?.louver_outputs?.[name]?.output_mode === 'hardware').length
  const usable = connected && !s?.error
  const manual = s?.control_mode === 'manual'
  const fresh = connected && !!vision && !vision.stale
@@ -184,9 +186,9 @@ export default function App() {
  }
  const snapshot = () => setDetail({title: '제어 데이터 · 원본 JSON', value: {computed: vision?.computed_command, requested: s?.requested_command, batch: s?.last_batch, adapter: lastAdapter, vision, position_feedback: false}})
 
- return <div className="app-shell">
+ return <div className={`app-shell${decision?.policy === 'yolo26n_thermal_v3' ? ' fusion-layout' : ''}`}>
   <header className="app-header"><div className="brand"><div className="brand-icon"><Wind size={22}/></div><div><h1>루버 제어</h1><span>Raspberry Pi · 운영 대시보드</span></div></div>
-   <div className="header-status"><Pill tone={connected ? 'green' : 'red'}>{connected ? <Wifi size={13}/> : <WifiOff size={13}/>} {connected ? '제어기 연결됨' : '연결 끊김'}</Pill><Pill tone="blue">{manual ? <Hand size={13}/> : <Radio size={13}/>} {currentMode}</Pill><Pill tone={s?.dry_run === false ? 'red' : 'amber'}><Layers3 size={13}/>{!s ? '출력 확인 중' : s.dry_run === false ? 'L1 실제 · L2–L6 모의' : '모의 실행'}</Pill></div>
+   <div className="header-status"><Pill tone={connected ? 'green' : 'red'}>{connected ? <Wifi size={13}/> : <WifiOff size={13}/>} {connected ? '제어기 연결됨' : '연결 끊김'}</Pill><Pill tone="blue">{manual ? <Hand size={13}/> : <Radio size={13}/>} {currentMode}</Pill><Pill tone={s?.dry_run === false ? 'red' : 'amber'}><Layers3 size={13}/>{!s ? '출력 확인 중' : s.dry_run === false ? `서보 ${physicalCount}개 실제 출력` : '모의 실행'}</Pill></div>
   </header>
   <main className="dashboard">
    <Tabs value={tab} onValueChange={setTab} className="dashboard-tabs">
@@ -200,6 +202,7 @@ export default function App() {
      <div className="flow-step"><span className="step-icon"><Wind size={17}/></span><div><span>03 각도 산출{manual ? ' · 자동 미적용' : ''}</span><strong>{computed?.target_louver ? `${computed.target_louver} ${degrees(computed.louver_deg[names.indexOf(computed.target_louver)])}` : computed ? '유휴 각도 산출' : '산출값 대기'}</strong></div></div><ArrowRight className="flow-arrow"/>
      <div className="flow-step"><span className="step-icon"><Send size={17}/></span><div><span>04 명령 전송 {s?.dry_run ? '· 모의' : ''}</span><strong>{!connected ? '상태 확인 필요' : lastResult}</strong></div></div>
     </div>
+    {decision?.policy === 'yolo26n_thermal_v3' && <FusionPanel decision={decision as unknown as FusionDecision} fresh={fresh} automatic={!manual}/>}
     <TabsContent value="monitor" forceMount className="view-panel monitor-view">
      <Card className="camera-card"><SectionTitle icon={<Camera size={16}/>} title={`카메라 · 감지 영역${vision?.privacy ? ` · ${privacyText[vision.privacy.preview]}${vision.privacy.sensor === 'thermal' ? ' · 열화상' : ''}` : ''}`} aside={<Pill tone={previewFresh && !imageError ? 'green' : 'neutral'}><span className="status-dot"/>{!vision ? '미사용' : !connected ? '연결 끊김' : imageError ? '영상 연결 오류' : !previewFresh ? '갱신 대기' : '실시간'}</Pill>}/>
       <div className="video-frame">{vision?.privacy?.preview === 'off' ? <div className="video-empty"><ShieldCheck size={30}/><strong>프라이버시 모드 · 영상 미리보기 꺼짐</strong><span>인식은 계속 동작하며, 좌표와 구역 명령만 표시됩니다.</span></div> : vision ? <img key={streamKey} src="/stream.mjpg" alt="카메라 영상, 감지된 표식과 6개 방향 구역" onError={() => setImageError(true)} onLoad={() => setImageError(false)}/> : <div className="video-empty"><Camera size={30}/><strong>카메라 입력이 없습니다</strong><span>카메라를 사용하는 서버에서 영상이 표시됩니다.</span></div>}
@@ -223,7 +226,7 @@ export default function App() {
        </div></div>
       <div className="manual-hint"><CircleAlert size={14}/>{manual ? '브라우저 창이 표시되는 동안 요청을 유지합니다. 브라우저를 숨기거나 연결이 끊기면 1.5초 후 목표가 해제됩니다.' : '수동 조작하려면 상단에서 수동을 선택하고 ‘모드 전환’을 눌러 주세요. 화면 탭 이동은 모드를 바꾸지 않습니다.'}</div>
      </Card>
-     <Card className="apply-card"><SectionTitle icon={<Send size={16}/>} title="요청 · 적용 상태" aside={<Pill tone={s?.dry_run === false ? 'red' : 'amber'}>{s?.louver_outputs?.[selected]?.output_mode === 'hardware' ? 'L1 실제 출력' : '모의 실행'}</Pill>}/>
+     <Card className="apply-card"><SectionTitle icon={<Send size={16}/>} title="요청 · 적용 상태" aside={<Pill tone={s?.dry_run === false ? 'red' : 'amber'}>{s?.louver_outputs?.[selected]?.output_mode === 'hardware' ? `${selected} 실제 출력` : '모의 실행'}</Pill>}/>
       <div className="apply-state"><div><span>입력값 · {previewDirty ? '미적용' : '최근 요청과 동일'}</span><strong>{selected} <b>{valid ? degrees(value) : '입력 확인'}</b></strong></div><ArrowRight size={18}/><div><span>활성 수동 목표</span><strong>{s?.target ? `${s.target.louver} ${degrees(s.target.opening_deg)}` : '없음'}</strong></div></div>
       <dl className="applied-list"><div><dt>최근 적용 요청</dt><dd>{applied ? `${applied.louver} ${degrees(applied.opening_deg)}` : '이 브라우저에서 요청 없음'}</dd></div><div><dt>요청 상태</dt><dd>{!connected ? '확인 불가' : appliedStillActive ? appliedMove ? phase : appliedPose === applied?.opening_deg ? '정착 추정' : '실행 대기' : '활성 요청 없음'}</dd></div><div><dt>목표 유지 잔여</dt><dd>{s?.target ? `${s.lease_remaining_s.toFixed(1)}초 · 자동 갱신` : '—'}</dd></div><div><dt>진행 중인 배치</dt><dd>{movesText(s?.active_moves ?? [])}</dd></div><div><dt>선택 채널 출력</dt><dd>{outputText(s, selected)}</dd></div><div><dt>실제 위치</dt><dd className="text-muted-foreground">알 수 없음 · 각도 피드백 없음</dd></div></dl>
       <div className="apply-result"><span>최근 어댑터 처리</span><strong>{lastResult}</strong><small>{s?.dry_run === false ? '출력 성공은 실제 도달 각도를 보장하지 않습니다.' : '명령을 모의 처리하며 모터로 출력하지 않습니다.'}</small></div>

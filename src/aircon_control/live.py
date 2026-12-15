@@ -19,6 +19,7 @@ class LiveController(ManualController):
         self.sensor = sensor
         super().__init__(*args, **kwargs)
         self.source_factory, self.algorithm = source_factory, algorithm
+        self.thermal_fusion = getattr(algorithm, 'uses_thermal_fusion', False) is True
         self.origin, self.offset = origin, offset_deg
         self.control_mode = 'manual'
         self.preview_builder = LouverCommandBuilder(self.builder.config)
@@ -45,6 +46,8 @@ class LiveController(ManualController):
                  detector_config=getattr(algorithm, 'metadata', None)))
 
     def start(self):
+        if self.thermal_fusion:
+            self.algorithm.start()
         super().start()
         self.capture_thread.start()
         self.vision_thread.start()
@@ -70,6 +73,10 @@ class LiveController(ManualController):
                      and now-self.observed_at < self.builder.config['valid_for_ms']/1000)
             decision = copy.deepcopy(self.decision) if fresh else {'status': 'target_lost'}
             decision['time_s'] = now
+            fusion_error = self.algorithm.control_error(now) if fresh and self.thermal_fusion else None
+            if fusion_error:
+                decision.update(status='blocked', sector_plan={}, selected_sector=None,
+                                allocation_error=fusion_error, reason='allocation_blocked')
             command = self.builder.build(decision, 'live_camera',
                                          stop_reason=None if fresh else 'camera_stale_or_unavailable')
         self.requested = command
@@ -86,6 +93,8 @@ class LiveController(ManualController):
                 # File replay follows observation time; live camera naturally blocks on capture.
                 if self.end.wait(max(0, start+frame.time_s-time.monotonic())):
                     break
+                if self.thermal_fusion and frame.captured_at_s is None:
+                    frame.captured_at_s = time.monotonic()
                 with self.frame_condition:
                     self.raw_sequence += 1
                     self.raw = (frame, time.monotonic())
@@ -115,6 +124,9 @@ class LiveController(ManualController):
                         continue
                     sequence = self.raw_sequence
                     frame, captured = self.raw
+                if self.thermal_fusion:
+                    with self.lock:
+                        self.algorithm.set_output_active(self.control_mode == 'auto')
                 decision = self.algorithm.process(frame)
                 encoded = None
                 base = privacy_preview(frame.image, self.preview)
@@ -161,15 +173,29 @@ class LiveController(ManualController):
             freshness = freshness_state(time.monotonic(), observed_at=self.observed_at,
                 preview_updated_at=self.preview_updated_at, camera_status=self.camera_status,
                 valid_for_ms=self.builder.config['valid_for_ms'])
+            decision = copy.deepcopy(self.decision)
+            computed = copy.deepcopy(self.computed_command)
+            if decision is not None and self.thermal_fusion:
+                fusion_error = self.algorithm.control_error(time.monotonic())
+                if fusion_error:
+                    decision.update(status='blocked', allocation_error=fusion_error, reason='allocation_blocked',
+                                    sector_plan={}, active_sectors=[], selected_sector=None)
+                    for target in decision.get('targets', []):
+                        target.update(temperature_c=None, temperature_status=fusion_error, receiving_airflow=False)
+                    if computed is not None:
+                        computed.update(mode='idle', reason='allocation_blocked', active_louvers=[], target_louver=None,
+                                        selected_sector=None, louver_deg=self.builder.config['idle_deg'][:], fan_stop_required=True)
             result.update(control_mode=self.control_mode, requested_command=copy.deepcopy(self.requested),
                 vision=dict(status=self.camera_status, error=self.camera_error,
-                    decision=copy.deepcopy(self.decision), computed_command=copy.deepcopy(self.computed_command), **freshness,
+                    decision=decision, computed_command=computed, **freshness,
                     processed_frames=self.processed, processing_fps=self.processing_fps,
                     privacy=privacy_state(self.preview, self.sensor)))
             return result
 
     def close(self):
         self.end.set()
+        if self.thermal_fusion:
+            self.algorithm.close()
         with self.frame_condition:
             self.frame_condition.notify_all()
         for thread in (self.capture_thread, self.vision_thread):

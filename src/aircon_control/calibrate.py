@@ -1,4 +1,16 @@
-"""Interactive servo calibration: jog raw pulses on one louver and save measured points.
+"""Servo pulse calibration OR browser RGB/thermal click registration.
+
+RGB/thermal (no servo outputs; needs an RGB camera and a serial thermal camera)::
+
+    aircon-calibrate --camera 0 --thermal-serial /dev/ttyACM0 --output calibration.json
+
+Open the printed loopback URL, freeze frames, click RGB -> matching thermal points
+(at least four well-spread pairs), compute, inspect overlay/error, then save JSON.
+Use the same camera installation, native resolutions, target distance and height.
+For bottle caps, measure body temperature with --thermal-body-roi in the live mode.
+This registration is separate from --floor-calibration and from servo calibration.
+
+Interactive servo calibration: jog raw pulses on one louver and save measured points.
 
 The web console refuses hardware output until a louver has measured ``points``; this tool
 produces them. It drives exactly one louver, with the servo map's pulse limits, and writes
@@ -117,14 +129,40 @@ def _backend(name, jog, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--backend', choices=sorted(BACKENDS), required=True)
+    parser.add_argument('--backend', choices=sorted(BACKENDS), help='Servo calibration backend (existing mode; requires --louver)')
     parser.add_argument('--config', type=Path, help='Servo map to start from (default: the backend default)')
     parser.add_argument('--louver-config', type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument('--louver', choices=LOUVERS, required=True)
+    parser.add_argument('--louver', choices=LOUVERS)
     parser.add_argument('--serial-port', help='Arduino serial device')
     parser.add_argument('--step-us', type=int, default=10)
     parser.add_argument('--output', type=Path, required=True)
+    camera = parser.add_mutually_exclusive_group()
+    camera.add_argument('--camera', type=int, help='RGB camera index: opens browser click calibration with --thermal-serial; no servos')
+    camera.add_argument('--picamera', action='store_true', help='Use Pi RGB camera for click calibration')
+    parser.add_argument('--thermal-serial', help='MLX90640 USB serial (T,768 values), original 32x24 pixels')
+    parser.add_argument('--port', type=int, default=8081, help='Loopback calibration UI port (default: 8081)')
+    parser.add_argument('--load', type=Path, help='Load existing RGB/thermal JSON; also supported in the UI')
+    parser.add_argument('--sensor-max-skew-s', type=float, default=.25, help='Maximum frame-pair time difference (default: 0.25 s)')
+    parser.add_argument('--fusion-max-error-px', type=float, default=2., help='Maximum point reprojection error in native thermal pixels (default: 2)')
     args = parser.parse_args()
+    if args.camera is not None or args.picamera:
+        if args.backend or args.louver or args.config or args.serial_port:
+            parser.error('RGB/thermal click calibration and servo calibration are separate modes')
+        if not args.thermal_serial:
+            parser.error('Click calibration requires --thermal-serial')
+        from .fusion import positive
+        from .fusion_calibrate import run
+        try:
+            positive(args.sensor_max_skew_s, 'sensor_max_skew_s', zero=True)
+            positive(args.fusion_max_error_px, 'fusion_max_error_px')
+            run(args)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        return
+    if not args.backend or not args.louver:
+        parser.error('Servo calibration requires --backend and --louver; click calibration uses --camera/--picamera and --thermal-serial')
+    if args.thermal_serial or args.load:
+        parser.error('--thermal-serial/--load require --camera or --picamera')
     default, pin_field, validate = BACKENDS[args.backend]
     config = json.loads((args.config or default).read_text())
     validate(config)

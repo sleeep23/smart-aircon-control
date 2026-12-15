@@ -1,12 +1,16 @@
 """One cooperating aircon-web process per OS user, across ports/checkouts."""
 from contextlib import contextmanager
-import fcntl
+from . import file_lock as fcntl
+import getpass
 import os
 from pathlib import Path
 import stat
+import tempfile
 
 
 def default_lock_path():
+    if os.name == 'nt':
+        return Path(tempfile.gettempdir()) / f'smart-aircon-control-{getpass.getuser()}.lock'
     return Path('/tmp') / f'smart-aircon-control-{os.getuid()}.lock'
 
 
@@ -17,7 +21,7 @@ def single_instance(path=None):
     fd = os.open(path, flags, 0o600)
     try:
         info = os.fstat(fd)
-        if info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode):
+        if (os.name != 'nt' and info.st_uid != os.getuid()) or not stat.S_ISREG(info.st_mode):
             raise RuntimeError('Invalid aircon-web instance lock file')
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

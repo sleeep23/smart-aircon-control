@@ -11,6 +11,7 @@ class Frame:
     index: int
     time_s: float
     image: object
+    captured_at_s: float | None = None  # common host monotonic clock; live fusion only
 
 
 class VideoSource:
@@ -85,7 +86,7 @@ class PiCameraSource:
             finally:
                 request.release()
             first = now if first is None else first
-            yield Frame(index, now-first, image)
+            yield Frame(index, now-first, image, now)
             index += 1
 
     def close(self):
@@ -114,7 +115,7 @@ class WebcamSource:
             if not ok:
                 raise ValueError('Camera read failed')
             first = now if first is None else first
-            yield Frame(index, now-first, image)
+            yield Frame(index, now-first, image, now)
             index += 1
 
     def close(self):
@@ -198,7 +199,7 @@ class ThermalSerialSource:
                 continue
             now = time.monotonic()
             first = now if first is None else first
-            yield Frame(index, now-first, _upsample_c(frame, self.upsample))
+            yield Frame(index, now-first, _upsample_c(frame, self.upsample), now)
             index += 1
 
     def close(self):

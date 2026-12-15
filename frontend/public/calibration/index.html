@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RGB ↔ 열화상 보정</title><link rel="stylesheet" href="/calibration.css"><script src="/calibration.js" defer></script></head>
+<body><main><h1>RGB ↔ 열화상 좌표 보정</h1>
+<p>영상을 정지한 뒤 <strong>RGB 한 점 → 열화상의 같은 지점</strong> 순으로 클릭하세요. 최소 4쌍을 측정 영역 전체에 넓게 배치하세요.</p>
+<p class="notice">같은 평면의 좌표 변환입니다. 두 카메라의 위치·렌즈·해상도·측정 거리·대상 높이를 유지하세요. 병몸통 측정 높이에서 보정하고, 설치나 거리가 달라지면 다시 보정하세요. 바닥 좌표 보정과 별개입니다. 영상은 저장하지 않습니다.</p>
+<nav><button id="freeze">프레임 정지</button><button id="live">실시간 재개</button><button id="undo">클릭 취소 / 마지막 쌍 삭제</button><button id="reset">전체 초기화</button><button id="compute">변환 계산</button><button id="save">JSON 저장</button><label class="file">JSON 불러오기<input id="load" type="file" accept=".json,application/json"></label></nav>
+<p id="message" role="status">카메라 연결 중…</p><label>표시 확대 <input id="zoom" type="range" min="100" max="300" step="25" value="100"><span id="zoomValue">100%</span></label>
+<section class="cameras"><article><h2>RGB · <span id="rgbSize"></span></h2><div class="viewport"><div class="picture" id="rgbPicture"><img id="rgb" alt="RGB 보정 프레임"><svg id="rgbMarks" aria-hidden="true"></svg></div></div></article><article><h2>열화상 · <span id="thermalSize"></span> 원본 픽셀</h2><div class="viewport"><div class="picture" id="thermalPicture"><img id="thermal" alt="열화상 보정 프레임"><svg id="thermalMarks" aria-hidden="true"></svg></div></div></article></section>
+<section class="results"><article><h2>대응점</h2><p id="nextClick"></p><table><thead><tr><th>번호</th><th>RGB 원본 (x, y)</th><th>열화상 원본 (x, y)</th><th>오차 (열화상 px)</th><th>삭제</th></tr></thead><tbody id="points"></tbody></table></article><article><h2>결과 겹쳐보기</h2><p id="errorSummary">변환을 계산하면 RGB 50% + 열화상 50%를 표시합니다.</p><img id="overlay" alt="RGB와 열화상 변환 결과 겹쳐보기" hidden><p id="output"></p><p>4쌍은 정확히 맞아도 오차가 0에 가까울 수 있습니다. 6쌍 이상을 사용하고 추가 지점·실제 병몸통에서 겹침을 확인하세요. 겹쳐보기 색은 표시용이며, 온도는 원본 수치에서 추출합니다.</p></article></section>
+</main></body></html>

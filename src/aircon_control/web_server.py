@@ -58,6 +58,7 @@ def make_server(controller, port=8080):
                 except (ValueError, TypeError):
                     return self.reply(400, {'error': 'Invalid log cursor or limit'})
             downloads = {'/api/logs/transmissions.jsonl': 'transmissions',
+                         '/api/logs/decisions.jsonl': 'decisions',
                          '/api/logs/scheduled_events.jsonl': 'scheduled_events',
                          '/api/logs/adapter_events.jsonl': 'adapter_events'}
             if path in downloads:
@@ -99,7 +100,7 @@ def make_server(controller, port=8080):
                         sequence = next_sequence
                         self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: '+str(len(jpeg)).encode()+b'\r\n\r\n'+jpeg+b'\r\n')
                         self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
                     pass
                 return
             if self.path == '/favicon.ico':
@@ -188,8 +189,9 @@ def _main():
     source.add_argument('--picamera', action='store_true')
     source.add_argument('--camera', type=int, metavar='INDEX', help='Laptop/USB camera via OpenCV (Pi-less)')
     source.add_argument('--video', type=Path, help='Paced replay for development; stops at EOF')
-    source.add_argument('--thermal-npz', type=Path, help='Thermal-only replay (MLX90640 .npz); use --algorithm thermal_v2')
-    source.add_argument('--thermal-serial', metavar='PORT', help='Thermal-only live MLX90640 over serial; use --algorithm thermal_v2')
+    thermal_source = parser.add_mutually_exclusive_group()
+    thermal_source.add_argument('--thermal-npz', type=Path, help='Thermal-only replay (MLX90640 .npz); use --algorithm thermal_v2')
+    thermal_source.add_argument('--thermal-serial', metavar='PORT', help='MLX90640 serial: thermal_v2 alone, or with --camera/--picamera in yolo26n_thermal_v3')
     source.add_argument('--radar-serial', metavar='PORT', help='HLK-LD2450 radar (256000 bps); use --algorithm radar_v2')
     source.add_argument('--radar-replay', type=Path, help='Radar JSONL replay; use --algorithm radar_v2')
     parser.add_argument('--radar-facing-deg', type=float, default=0., help='Radar boresight bearing (0 = S1 centre, CCW)')
@@ -209,8 +211,14 @@ def _main():
     except ValueError as exc:
         parser.error(str(exc))
     thermal = args.thermal_npz is not None or args.thermal_serial is not None
-    if thermal != (args.algorithm == 'thermal_v2'):
+    fusion = args.algorithm == 'yolo26n_thermal_v3'
+    rgb = args.picamera or args.camera is not None or args.video is not None
+    if not fusion and thermal != (args.algorithm == 'thermal_v2'):
         parser.error('Thermal sources and --algorithm thermal_v2 go together')
+    if not fusion and thermal and (rgb or args.radar_serial is not None or args.radar_replay is not None):
+        parser.error('RGB and thermal inputs can only be combined with --algorithm yolo26n_thermal_v3')
+    if fusion and (not (args.picamera or args.camera is not None) or args.video is not None or args.thermal_npz is not None):
+        parser.error('yolo26n_thermal_v3 needs live --camera or --picamera; optional --thermal-serial. Replay fusion has no common capture clock')
     radar = args.radar_serial is not None or args.radar_replay is not None
     if radar != (args.algorithm == 'radar_v2'):
         parser.error('Radar sources and --algorithm radar_v2 go together')
@@ -230,7 +238,11 @@ def _main():
             algorithm = algorithm_from_args(args)
         except ValueError as exc:
             parser.error(str(exc))
-        if args.picamera:
+        if fusion:
+            factory = (lambda: PiCameraSource(None)) if args.picamera else (lambda: WebcamSource(args.camera))
+            if args.thermal_serial is not None:
+                algorithm.attach_thermal(lambda: ThermalSerialSource(args.thermal_serial, upsample=1))
+        elif args.picamera:
             factory = lambda: PiCameraSource(None)  # noqa: E731
         elif args.thermal_npz is not None:
             factory = lambda: ThermalNpzSource(args.thermal_npz)  # noqa: E731
@@ -247,7 +259,7 @@ def _main():
         extra = dict(source_factory=factory,
                      algorithm=algorithm,
                      origin=tuple(args.origin), offset_deg=args.offset_deg,
-                     preview=args.preview, sensor='thermal' if thermal else 'radar' if radar else 'rgb')
+                     preview=args.preview, sensor='rgb' if fusion else 'thermal' if thermal else 'radar' if radar else 'rgb')
     controller = controller_class(json.loads(args.louver_config.read_text()),
         json.loads(args.scheduler_config.read_text()), json.loads(args.pca_config.read_text()),
         args.log_dir or Path('runs')/datetime.now().strftime('manual_%Y%m%d_%H%M%S_%f'),
